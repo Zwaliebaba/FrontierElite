@@ -1,0 +1,17 @@
+Hunk  Kind  Memory  Address     End         Size     Relocs
+   0  code  any     0x01000000  0x01000074      116       4
+   1  data  chip    0x01100000  0x01100118      280       0
+   2  bss   chip    0x01200000  0x01210000    65536       0
+   3  code  chip    0x01300000  0x01326508   156936    2088
+   4  bss   any     0x01400000  0x01416204    90628       0
+   5  code  any     0x01500000  0x0152E77C   190332    5756
+   6  code  any     0x01600000  0x01600ED4     3796     186
+   7  code  any     0x01700000  0x0171B324   111396       0
+   8  code  any     0x01800000  0x0180DDB8    56760       2
+   9  code  any     0x01900000  0x019075A0    30112       1
+  10  code  any     0x01A00000  0x01A0835C    33628       0
+  11  code  any     0x01B00000  0x01B042E4    17124       0
+  12  code  any     0x01C00000  0x01C0CD74    52596       0
+
+Address of hunk N offset X = 0x01000000 + (N << 20) + X
+Entry 0x01000000, 1004 symbols
