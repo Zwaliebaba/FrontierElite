@@ -1,0 +1,216 @@
+# Data types and register signatures for Binary/Frontier (Frontier: Elite II, CD32 1.10), applied by
+# Tools/ApplyFrontierLabels.py to the Ghidra project. Only what has been read in the code is here.
+#
+# STRUCT <name> <size hex>  # description
+#   <offset hex> <type> <field>  # comment
+# Fields not listed stay undefined bytes. Types: u8 s8 u16 s16 u32 s32 u64 s64 char void, a STRUCT name, a pointer
+# (Object*), an array (u8[3]). A STRUCT may point at one defined later. This file is the only definition of the
+# /Frontier structures: the apply script builds them first and types the model, hotspot and commodity tables with them.
+#
+# DATA <label> <type>
+# Types the memory at a label of FrontierLabels.txt.
+#
+# SIGNATURE <function> <result> <argument> ...
+# <result> is void or <register>:<type>; an argument is <register>:<type>:<name> (the name gets the parameter's
+# leading underscore). 1-, 2- and 4-byte types fit a data or address register (D0b, D0w, D0). A signature is custom
+# storage: give one only when the routine's inputs and its result are all known, because the decompiler then
+# trusts it over what it would infer.
+
+# One object: ship, station, planet, star, missile, cargo or hyperspace cloud. 115 slots; ObjectOffsetTable gives
+# each record's offset from ObjectAreaPtr. Slot 0's record is only 96 bytes; slots 1-114 are $11E bytes apart
+# (ZeroFreeObjectRecords clears $8F words; Cockpit_DrawBayModel builds one with lea -$11E(SP)).
+STRUCT Object 0x11e  # object record
+  0x00 s16[9] matrix      # orientation, 3 rows of 3 words
+  0x12 u8  driftBudget    # rotation steps left before OrthonormalizeMatrix (reset to 60)
+  0x13 u8  absStamp       # frame stamp of the cached absolute position below
+  0x14 u32 absXLo         # cached absolute position, same 64-bit layout as posXLo..posZHi
+  0x18 u32 absYLo
+  0x1c u32 absZLo
+  0x20 s32 absXHi
+  0x24 s32 absYHi
+  0x28 s32 absZHi
+  0x2c u32 posXLo         # position relative to the parent: three 64-bit values, low longs here
+  0x30 u32 posYLo
+  0x34 u32 posZLo
+  0x38 s32 posXHi         # high longs
+  0x3c s32 posYHi
+  0x40 s32 posZHi
+  0x44 u8  parentSlot     # frame of reference
+  0x45 u8  parentRotates  # the parent's frame rotates: use worldMatrix
+  0x46 s16[9] worldMatrix # matrix composed with the parent's
+  0x58 s16 distanceBias   # subtracted from the distance exponent (tentative)
+  0x5a u16 model          # DefaultModelTable entry * 2
+  0x5d u8  slot           # its own slot number
+  0x5e u8  controller     # module number whose slots 3/5/6/11 drive it
+  0x5f u8  distanceClass  # distance exponent this frame; smaller is nearer
+  0x60 u8  interval       # update interval in frames (DrawObject sets it from the distance when far away)
+  0x61 u8  countdown      # frames until the next update
+  0x62 s32 velX           # velocity
+  0x66 s32 velY
+  0x6a s32 velZ
+  0x6e s16 screenX        # $8000 when not on screen
+  0x70 s16 screenY
+  0x72 u16 shapeVar0      # words the model's variable operands read (+$72 + 2n)
+  0x74 u16 shapeVar1      # ships: undercarriage 0 up .. $FFFF down; clouds: > 0 arrival, < 0 departure
+  0x76 u32 nameSeed       # name/registration seed (Mod54 slot 7); the label command's string parameters
+  0x7e u32 timeLo         # time stamp
+  0x82 u32 timeHi
+  0x86 s16 pitchRate      # rotation rates (ApplyRotationRates): about the x axis (column 0); mouse y
+  0x88 s16 rollRate       # about the nose (column 2)
+  0x8a s16 yawRate        # about column 1; mouse x drives yaw or roll by OptEliteControls
+  0x8c s16 thrustX        # clamped by the ship's limits
+  0x8e s16 thrustY
+  0x90 s16 thrustZ
+  0x9e u32 equipment      # bits: 1 cargo life support, 2 scanner, 3 ECM, 4 fuel scoop, 5 autopilot, 6 radar mapper, 7 naval ECM, 8 cloud analyser, 10 energy bomb, 11 escape capsule, 12 energy booster, 13 cargo scoop, 14 atmospheric shielding, 15 hull auto-repair, 16 laser cooling booster, 17 auto refueller, 18 mission camera
+  0xa2 u32 equipmentDamaged  # same bits (tentative)
+  0xa6 u8  drive          # drive fitted: 1 interplanetary, 2 Class 1, ...; 0 none (a starport keeps a ship slot here)
+  0xa7 u8  gunMounts      # from ShipData +$04
+  0xa8 u8[4] lasers       # laser code per mount: $88 1MW pulse, $91 5MW pulse, $A1 1MW beam
+  0xac u8[8] pylons       # 0 empty, $82 homing, $83 smart, $84 naval, $85 nuclear missile, $C0 dummy, $C1 proximity mine
+  0xb4 s16 shields        # (a starport that saw a crime reuses $B2/$B4 for police to launch and an alert timer)
+  0xb6 s16 shieldsMax
+  0xb8 s16 hull           # hull strength: laden mass * 4
+  0xbc u16 timer          # counted down by FrameTicks (purpose unknown)
+  0xd2 u8  target         # slot of the AI's target
+  0xd3 u8  aiState        # Traffic_AiTable index * 4
+  0xd4 u8  destination    # starport slot the AI (or the autopilot) heads for
+  0xe4 s16 pitchDemand    # rotation demand added to the rates by ApplyRotationRates
+  0xe6 s16 rollDemand
+  0xe8 s16 yawDemand
+  0xea s16 freeCapacity   # tonnes
+  0xec s8  kind           # -1 player, 1 trader, 6/7 pirate, 8 hit ship, $0A police, $0B parked, $0C contract target, -3 missile, -5 wanted
+  0xed u8  jumpFuel       # an AI ship's hyperspace fuel
+  0xee u32 bounty         # paid to the player x 10 tenths when kind is -5
+  0xf2 u32 fuel           # in the drive; BurnFuel refills it from cargo hydrogen
+  0xf6 char[20] name      # station name, sender name, text painted by the model
+  0x118 u8 portFlags      # from ModelRecord +$12: bit 4 starport, bit 5 surface port with a hangar, bit 6 open pad (tentative)
+  0x119 u8 frameCheck     # frames to the next reference-frame check (player)
+  0x11a u8 smokeTimer
+  0x11b u8 effectTimer
+  0x11c u8 rayCountdown   # frames to the next CastRay
+  0x11d u8 effectBits
+
+STRUCT ModelRecord 0x1e  # model header (A5 in DrawObject and RenderModel)
+  0x00 s16 commandOffset  # command list
+  0x02 s16 vertexOffset   # vertex list (4 bytes per vertex pair), stored at frame -$D8
+  0x04 u16 vertexCacheBytes  # 32 per vertex
+  0x06 s16 normalOffset   # normal list (4 bytes per normal), stored at frame -$DC
+  0x08 u16 normalCacheBytes
+  0x0a s16 scaleExponent
+  0x0c s16 depthShift     # second exponent: the depth-key shift
+  0x0e s16 radius         # bounding radius, << scaleExponent
+  0x10 s16 cullDistance   # distance exponent from which the model is not drawn
+  0x12 u16 farAppearance  # high byte bit 7 = small glow; low 12 bits = colour when far away; high nibble -> Object +$118
+  0x14 s16 dotDistance    # distance exponent from which it is drawn only as a circle or glow
+  0x16 s16 sizeX
+  0x18 s16 sizeY
+  0x1a s16 collisionOffset  # offset to the model's collision program
+  0x1c s16 shipDataOffset   # offset to the ShipData record, 0 if none
+
+STRUCT ShipData 0x18  # ship statistics, as SpawnObject and the shipyard read them
+  0x00 s16 forwardThrust   # / 54 = acceleration in Earth g
+  0x02 s16 reverseThrust   # negative
+  0x04 u16 gunMounts       # low nibble
+  0x06 s16 mass            # fully laden, tonnes; x4 = hull strength
+  0x08 s16 internalCapacity  # without the drive
+  0x0a s16 priceThousands  # / 1000, in Cash units
+  0x0c s16 viewSize        # camera distance when the ship is shown
+  0x0e u16 nameStringId    # in the $4000 table
+  0x10 s16 crew
+  0x12 s16 missilePylons
+  0x14 s16 drive           # low byte = class; negative = fitted as standard (mass from DriveMassTable)
+  0x16 s16 combatPoints    # added to CombatRatingPoints when the player destroys one
+
+STRUCT Hotspot 0xa  # clickable region; a list ends with a negative word
+  0x0 s16 x1
+  0x2 s16 y1
+  0x4 s16 x2
+  0x6 s16 y2
+  0x8 s16 key              # what GetKey returns when it is clicked ($80 and up for icons)
+
+STRUCT Commodity 0x8  # CommodityTable entry, in hold order
+  0x0 s16 basePrice
+  0x2 s16 priceSwing
+  0x4 s16 baseStock
+  0x6 s16 stockSwing
+
+STRUCT Contract 0x10  # passenger or parcel contract (Contracts, at most 59)
+  0x0 u16 pay              # Cash += pay * 10 on completion
+  0x2 u16 flags            # low byte >> 2, + 1 = cabins; bit 13 no cabin; bit 14 Imperial rank; bit 15 deadline passed; bits 9-12 hit ships
+  0x4 u32 destination      # system; completed when it equals CurrentSystem
+  0x8 u32 deadlineDay      # compared with GameTimeHi
+  0xc u32 client           # name seed; non-zero: a failure costs passenger reputation
+
+STRUCT CrewMember 0x6
+  0x0 u32 nameSeed         # (tentative)
+  0x4 u16 wage             # weekly, Cash units
+
+STRUCT MiningMachine 0x34
+  0x00 u32 system          # 0 = in the hold
+  0x04 u8  hopper          # units mined, up to 10
+  0x05 u8  deposit         # units left; the weekly event moves one into the hopper
+  0x06 u32 posXLo          # position, copied to the object's +$2C..+$43 when it respawns
+  0x0a u32 posYLo
+  0x0e u32 posZLo
+  0x12 s32 posXHi
+  0x16 s32 posYHi
+  0x1a s32 posZHi
+  0x1e u8  slot            # object slot
+  0x1f u8  prospect        # string $A202 + n: unsuitable, mined out, water rich, ...
+  0x20 char[20] bodyName   # the body it stands on
+
+DATA Contracts     Contract[59]
+DATA Crew          CrewMember[20]
+
+# Objects
+SIGNATURE GetObjectA0Global  A0:Object*  D0:u16:slot
+SIGNATURE GetObjectA0        A0:Object*  D0:u8:slot
+SIGNATURE GetObjectA0Word    A0:Object*  D0:u16:slot
+SIGNATURE GetObjectA1        A1:Object*  D0:u8:slot
+SIGNATURE GetObjectA1Word    A1:Object*  D0:u16:slot
+SIGNATURE GetObjectA6        A6:Object*  D0:u16:slot
+SIGNATURE FreeObject         void        A0:Object*:object
+SIGNATURE RemoveObjectNotify void        A0:Object*:object
+SIGNATURE ObjectMoveBy       void        A1:Object*:object  D0:s32:dx  D1:s32:dy  D2:s32:dz
+SIGNATURE BurnFuel           void        A0:Object*:ship  D0:s32:amount
+SIGNATURE DrawObject         void        A6:Object*:object
+SIGNATURE GetModelData       A3:ModelRecord*  D0:u16:model
+
+# Sound
+SIGNATURE StopSoundEffect       void  D0:u16:effect
+SIGNATURE PlaySoundEffect       void  D0:u16:effect
+SIGNATURE PlaySoundEffectAt     void  D0:u16:effect  D1:u16:distance
+SIGNATURE PlaySoundEffectVolume void  D0:u16:effect  D1:u16:volume
+SIGNATURE PlayObjectSound       void  A0:Object*:object  D1:u16:volume
+SIGNATURE PlayMusic             void  D0:s16:track
+
+# Text and maths
+SIGNATURE DrawText     void      A0:char*:text  D0:u16:colour  D1:s16:x  D2:s16:y
+SIGNATURE Sqrt32       D0:u16    D0:u32:value
+SIGNATURE RandomRange  D0:u16    D0:u16:range   # high word of range * a fresh random word
+SIGNATURE RemoveHotspot void     D0:u16:key
+SIGNATURE AddHotspots  void      A0:Hotspot*:records
+
+# Flight model, collisions and drawing (second naming pass)
+SIGNATURE DrawScannerContact     void  D0:s16:x  D1:s16:y  D2:s16:stalkRows  D3:u16:stopAtView  A0:u32:pen
+SIGNATURE ClearHeldKey           void
+SIGNATURE RestartAtIntro         void  D0:u16:deathScene
+SIGNATURE ApplyRotationRates     void  A0:Object*:object  D5:u16:addDemand  D6:u32:demandScale  D7:u32:maxStep
+SIGNATURE TurnTowardsThrust      void  A0:Object*:ship
+SIGNATURE AimAtSteeringVector    void  A0:Object*:ship
+SIGNATURE TurnAwayFromSteeringVector  void  A0:Object*:ship
+SIGNATURE LevelWingsToGravity    void  A0:Object*:ship
+SIGNATURE AlignWithObject        void  A0:Object*:ship  A1:Object*:reference  D7:u16:allAxes
+SIGNATURE ApplyThrust            void  A0:Object*:ship  D7:u32:ticks
+SIGNATURE ApplyThrustCapped      void  A0:Object*:ship  D7:u32:ticks
+SIGNATURE ApplyGravity           void  A0:Object*:object  D7:s32:ticks
+SIGNATURE UpdateReferenceFrame   void  A0:Object*:object
+SIGNATURE DrawBackgroundStars    void  A3:Object*:camera
+SIGNATURE DrawAllObjectsWithEffects  void  A3:Object*:camera
+SIGNATURE ResetObjectCountdowns  void
+SIGNATURE UpdateShipSystems      void  A0:Object*:ship  D1:u16:ticks
+SIGNATURE UpdateServiceWear      void  A0:Object*:ship  D1:u32:ticks
+SIGNATURE SetOrbitPosition       void  A1:Object*:body  D0:u16:tilt  D1:u32:phase  D6:u16:radius  D7:s16:radiusExponent
+SIGNATURE ObjectMoveByVelocity   void  A0:Object*:object  D2:u32:timeLo  D3:s32:timeHi
+SIGNATURE ActivateEcm            void  A0:Object*:ship
+SIGNATURE SpawnSmokePuff         void  D0:u32:xLo  D1:u32:yLo  D2:u32:zLo  D3:s32:xHi  D4:s32:yHi  D5:s32:zHi  D7:u8:flags

@@ -5,7 +5,7 @@
 H0:0      FUNC     Startup              # Workbench/CLI detection, then jmp Main
 H5:2bb8c  FUNC     Main
 H5:2aca0  FUNC     TakeOverSystem       # OpenLibrary, LoadView(NULL), OwnBlitter, DMACON/copper setup
-H3:26314  FUNC     ChipInit_26314       # first call from Main; chip hunk code (sound player area)
+H3:26314  FUNC     InitSound            # clears MusicTrackEnded, StopMusic (silent track 9), SoundEffectsIdle = 1
 H6:390    FUNC     InitModuleTable      # stores the 18 module pointers at A6+$0C+8n
 
 # Chip memory
@@ -94,8 +94,8 @@ H11:3226  OBJECT   Mod84_Strings
 H11:3ef4  OBJECT   Mod94_Strings
 
 # Sound (chip hunk 3)
-H3:4      OBJECT   SoundCommandWord
-H3:26432  FUNC     SoundCommand         # A5_019E: D0 = sound/music number, written to SoundCommandWord
+H3:4      OBJECT   SoundCommandWord     # effect number StopSoundEffect hands to Sound_StopEffect
+H3:26432  FUNC     StopSoundEffect      # A5_019E: D0 = effect; written to SoundCommandWord, then Sound_StopEffect stops the channel playing it
 
 # A5 = H6:1a: the 'jmp abs.l' API table. jsr $XXXX(a5) calls A5_XXXX.
 H6:1a     JMPTABLE A5
@@ -165,7 +165,7 @@ H11:38e0  BRATABLE Mod94
 H8:4506   FUNC     Intro_Run            # Mod4C slot 7: camera/scene timeline keyed on GameTimeLo; loops at 0x400
 H8:6308   FUNC     Intro_Draw           # Mod4C slot 4: credits text (DrawStringId) in time windows
 H9:ce     FUNC     Console_SetPanel     # Mod2C slot 7: which module owns the console panel (Globals+$38A)
-H9:2a8    FUNC     Console_Draw3DView   # Mod2C slot 3: objects relative to the camera, ForEachObject
+H9:2a8    FUNC     Console_DrawScanner        # Mod2C slot 3 while no module owns the panel; no Scanner (+$9E bit 2) -> PostKey $F5 (weapons panel); bitmap, ForEachObject(Scanner_PlotObject)
 H7:5dc2   FUNC     SystemAttributes     # Mod3C slot 7, D1 = system: D0=0 profile, 1 market factors + bytes (A0), 2 military
 H12:1a58  FUNC     Galaxy_SystemAt      # Mod1C slot 7: D0=0 current system, else look up the system at D1
 H12:1b44  FUNC     Galaxy_SystemAt2     # Galaxy_SystemAt with D0 = 2: enters its shared body at H12:1b46
@@ -203,7 +203,7 @@ H5:12fa6  OBJECT   SineTable            # words; index (angle & $7FFF) >> 3, sig
 H5:1f814  OBJECT   SqrtTable
 H5:1f79a  FUNC     Sqrt32               # A5_0000: D0 = 32-bit value, returns its square root in D0.w
 H5:1f790  FUNC     VectorLength16       # A5_0006: length of (D0.w, D1.w, D2.w)
-H5:1f5fc  FUNC     VectorLength32       # A5_034E: length of (D3, D4, D5)
+H5:1f5fc  FUNC     ScaleVectorToLength   # A5_034E: (D3, D4, D5) rescaled to length D6: squares summed here, then falls into ScaleVectorToLengthSq; the module callers (Mod0C H11:1454, H7:836) set D6 = model size << 16 and use the result as a position
 H5:20890  FUNC     MatrixFromAngles     # A5_022E: D0, D1 = angles; A1 = 3x3 matrix of words (1.15 fixed point)
 
 # Objects (ships, stations, planets): 115 slots. ObjectAreaPtr points at a flags byte per slot,
@@ -255,13 +255,13 @@ H5:2a9bc  FUNC     ClearScreen          # A5_0144: all 200 lines, waits
 H5:2ae8a  FUNC     GrabBlitter          # A5_012C: OwnBlitter, blitter interrupt on
 H5:2ae56  FUNC     ReleaseBlitter       # A5_0132: blitter interrupt off, DisownBlitter
 H4:411a   OBJECT   BlitterBusy          # non-zero while a queued blit runs; many routines spin on it
-H4:39bc   OBJECT   HotspotList          # 5-word records x1,y1,x2,y2,key, ended by a negative word
+H4:39c6   OBJECT   HotspotList          # Globals+$38B2: 5-word records x1,y1,x2,y2,key, ended by a negative word
 H5:2b82a  FUNC     AddHotspots          # A5_0090: A0 = records to append
 H5:2b820  FUNC     AddDefaultHotspots   # A5_00A2: appends DefaultHotspots
 H5:2b77e  OBJECT   DefaultHotspots
 
 # Sound and music (driver in chip hunk 3)
-H3:26402  FUNC     PlaySoundEffect      # A5_0186: D0 = effect ($14 = icon beep); obeys SoundEffectsOn/IconBeepsOn
+H3:26402  FUNC     PlaySoundEffect      # A5_0186: D0 = effect ($14 = icon beep); obeys OptSoundEffects/OptIconBeeps
 H3:2649e  FUNC     PlaySoundEffectAt    # A5_0192: D0 = effect, D1 = distance (<15)
 H3:26346  FUNC     PlayMusic            # A5_01B0: D0 = track, negative = random from MusicTracksEnabled
 H4:374c   OBJECT   CurrentMusicTrack
@@ -347,7 +347,7 @@ H6:a70    FUNC     FireWeapon           # A5_032A: D0 = mount; weapon type at +$
 H6:d24    FUNC     LaunchMissile        # A5_0330: D0 = pylon; type at +$AB+D0. Missiles (state $44) and mines ($48); the target evades ($28)
 H3:26448  FUNC     PlaySoundEffectVolume  # A5_0198: D0 = effect, D1 = volume 0-63
 H3:26476  FUNC     PlayObjectSound      # A5_01BC: A0 = object, D1 = volume; only while no music plays
-H3:263ce  FUNC     StopMusicUnlessContinuous  # A5_01AA
+H3:263ce  FUNC     FadeOutMusicUnlessContinuous  # A5_01AA: MusicFadingOut = (OptContinuousMusic == 0); A5_01A4 enters at the seq, with the caller's Z flag
 
 # 3D models (DefaultModelTable = H5:4): 290 long offsets from the table start; object +$5A = entry * 2.
 # Model record: +$0A/+$0C scale exponents, +$12 high nibble -> object +$118, +$16/+$18 size, +$1A offset to an
@@ -427,7 +427,7 @@ H5:26fca  FUNC     ShapeInterpreter     # reads a word at (A5)+, low 5 bits = op
 H5:27034  OBJECT   ShapeOpTable         # 32 word offsets from the table start
 H5:259de  LABEL    ShapeOp_00_End       # end of the command list
 H5:27074  FUNC     RenderModel          # sets up buffers from the model header, then ShapeInterpreter
-H5:2707e  FUNC     RenderModelA0        # second entry (A5Fn_005A): A0 = the model's command list, D0 already loaded; RenderModel falls into it
+H5:2707e  FUNC     RenderModelA0        # A0 = the model's VERTEX list (stored at frame -$D8), D0 = bytes of vertex cache to clear; A5 = model header. RenderModel falls in with A0 = model + header +$02, D0 = header +$04
 H5:21faa  FUNC     DrawObject           # A5_004E: A6 = object record
 H5:21466  FUNC     InsertRenderNode     # D4 = depth key, A1 = node: binary tree (+0 key, +4 smaller keys, +8 larger keys), payload at +$C
 H5:22654  FUNC     ProjectVertex        # A0 = 32-byte vertex cache entry: view position, then screen x/y; stamped with the frame
@@ -449,14 +449,14 @@ H5:1d9ae  FUNC     DrawTextAtA0         # A0 = x/2 byte, y byte, then the string
 H5:2b3a6  FUNC     Unref_H5_2B3A6       # no references: returns (Globals+$389C | +$389D) & 3
 H5:2bf12  FUNC     Unref_H5_2BF12       # no references (after 4 zero bytes): formats a number into Globals+$3DB8 and draws it with DrawTextAtA0
 H5:2c0a8  FUNC     Unref_H5_2C0A8       # no references: formats D1/D2 and a hex number into Globals+$3DB6 and draws it with DrawTextAtA0
-H7:c68    FUNC     Mod0C_Unref_H7_C68   # no references inside Mod0C: 1.2 KB routine on an object at A0 (+$20 compared with $D7..$139)
-H7:e58    FUNC     Mod0C_Unref_H7_E58   # no references: a second entry into the same code as Mod0C_Unref_H7_C68
-H7:e9e    FUNC     Mod0C_Unref_H7_E9E   # no references: a third entry into the same code as Mod0C_Unref_H7_C68
-H7:ecc    FUNC     Mod0C_Unref_H7_ECC   # no references: sets the long at (A0) to $38, then the same tests as Mod0C_Unref_H7_E9E
-H7:eee    FUNC     Mod0C_Unref_H7_EEE   # no references: when Globals+$38C > 2, sets the object words at A0+$C/$A/$20, the long at +$18, and decrements +$2
-H7:f26    FUNC     Mod0C_Sub_H7_F26     # called (bsr) and tail-jumped to by the Mod0C_Unref routines
-H7:1072   FUNC     Mod0C_Sub_H7_1072    # called (bsr) and tail-jumped to by the Mod0C_Unref routines; D0 = 0, 1 or 2 picks one of three PC-relative tables into A2
-H3:6fe    FUNC     Unref_H3_6FE         # no references: sets the music words at H3:56 (=2), H3:5a (=D0) and H3:10 (=0)
+H7:c68    FUNC     SystemGen_FinishTerrestrial  # class handler for mass 200-1799 (via SystemGen_ClassHandlers): surface type by temperature (thick corrosive / water / indigenous life / terraformed / ammonia / methane), then starports and stations by tech level
+H7:e58    FUNC     SystemGen_FinishPlanetoid  # class handler for mass 12-49 (barren rocky planetoid): name, one base at tech >= 45, a trading post at tech >= 150
+H7:e9e    FUNC     SystemGen_FinishSmallBarren  # class handler for mass 5-11 (small barren sphere): name when >= 220 K and tech > 50; one base at tech >= 80
+H7:ecc    FUNC     SystemGen_FinishAsteroid  # class handler for mass 1-4 (asteroid): mass long set to $38; named when >= 220 K and tech > 50
+H7:eee    FUNC     SystemGen_MakeWhiteDwarf  # class handler for red giants (mass 170M-175M): if not the primary (body count > 2) it becomes a white dwarf (type $32, model $AE, luminosity $3E2, 11273 K, mass halved)
+H7:f26    FUNC     SystemGen_AddSurfaceStarports  # 1-4 starports on the body at A0 (D1 scales the count, D3 = model group), copies of SystemGen_SurfaceStarportTemplate; site from SystemGen_StarportSites, model from SystemGen_StarportModels, town name (Mod54 kind 6); at most 18 per system
+H7:1072   FUNC     SystemGen_AddOrbitalStation  # D0 = 0 trading post, 1 orbital station, 2 orbital city (templates from Sol's list); fixed orbit, period from the parent; falls into SystemGen_NameBody with Mod54 kind 7
+H3:6fe    FUNC     Music_StartFadeOut   # D0 = ticks per step: MusicFadeMode = 2, MusicAttenuation = 0, counted up to $40 by Sound_Update. Dead code: no reference anywhere (see report)
 H5:1ee8c  FUNC     Unref_H5_1EE8C       # no references: masks and ORs a 16-pixel-wide image (A0, D0 = x, D1 = y) into the 4 bitplanes of the back buffer
 H5:2aa4a  FUNC     Unref_H5_2AA4A       # no references: WaitVBlank variant that waits for VBlankFlag <= 0, then sets it to 1
 H5:246b0  OBJECT   PolySkipTable        # model-data skip codes (byte & $E): 7 offsets; code $E would read the addq.l at H5:246be and jump to an odd address, so it never occurs
@@ -467,7 +467,7 @@ H5:24b52  FUNC     ShapeOp_09_ThickLine # two vertices and a width: a polygon; a
 H5:25582  FUNC     ShapeOp_0A_Text      # a string (GetString) drawn in 3D through the shape interpreter, culled by a normal
 H5:2599e  FUNC     ShapeOp_0B_LodSkip   # skip (upper bits = byte count, 0 = end) by distance against a threshold scaled by the detail setting
 H5:259fc  FUNC     ShapeOp_0C_LodSkip   # the opposite distance test of ShapeOp_0B
-H5:25b2e  FUNC     ShapeOp_0D_1D_Calc   # variable = variable op operand: add, subtract, multiply, divide, shift right, shift left; also opcode $1D
+H5:25b2e  FUNC     ShapeOp_0D_1D_Calc   # frame variable (bits 8-10) = A op B, 16 ops by bits 4-7 (0D even, 1D odd): add sub mul div lsr asl max min(B-1) mul asr objword[A+B] (A>=B?A:0) (A<=B?A:0) A*sin(B) A*cos(B) and
 H5:25830  FUNC     ShapeOp_0E_SubModel  # renders another model (number in the command word) at a vertex, via RenderModel
 H5:26f82  FUNC     ShapeOp_0F_Sound     # sound effect (command word >> 5) at a volume set by distance
 H5:24d9c  FUNC     ShapeOp_10_Cylinder  # two vertices, each with a radius and an axis normal: open cylinder or cone (two ellipses)
@@ -483,8 +483,8 @@ H5:25462  FUNC     ShapeOp_19_Rotate    # rotates two axes of the working matrix
 H5:22ff8  FUNC     ShapeOp_1A_SelectColour # picks the base colour from the 7 inline words by a variable
 H5:257e0  FUNC     ShapeOp_1B_SubModelVar # ShapeOp_0E with the model number from a variable
 H5:253b8  FUNC     ShapeOp_1C_SetAxes   # working matrix = object matrix with axes permuted/negated (table at H5:25352), then optional rotate
-H5:22da4  FUNC     ShapeOp_1E_VertexBank # >= 0 moves the vertex base by a constant or variable count; -$7FF draws the bodies listed at object +$7A as circle, orbit line and name (system map, tentative); other negatives restore the saved axes
-H5:25c9e  FUNC     ShapeOp_1F_Planet    # one vertex and a radius: a sphere of curved multi-colour polygons, detail from H4:332 (planets, tentative)
+H5:22da4  FUNC     ShapeOp_1E_VertexBank # >= 0 moves the vertex base by a constant or variable count; $801E (-$7FF) draws the stars of a galactic-map sector record (+$7A count, +$7D+2n type): drop line, disc coloured by type, name label; other negatives restore the saved axes (-$7A)
+H5:25c9e  FUNC     ShapeOp_1F_Planet    # planets and stars (models 61-86): sphere outline, night side by the light direction, atmosphere bands, surface outlines and polar caps on the sphere; upper bits of the command word = byte size of its operand block; detail from H4:332
 
 
 # Events (BroadcastModuleEvent D0):
@@ -551,24 +551,26 @@ H8:492    FUNC     Cockpit_Screen       # Mod24 slot 8
 H8:bfc    FUNC     Cockpit_Tick         # Mod24 slot 10: station-zone warnings
 H8:25dc   FUNC     Cockpit_ObjectRemoved  # Mod24 slot 11: "Target Lost"
 H8:2994   FUNC     Cockpit_SelectView   # "Front View" etc.
-H8:2b04   FUNC     Cockpit_DrawPylons   # missile pylon list ("None", "Dummy Mine"; tentative)
+H8:2b04   FUNC     Cockpit_DrawPylons         # the weapon/equipment console panel: pylons +$AC..+$B3, selected pylon, icons for ECM, radar mapper, capsule, energy bomb, cloud analyser, camera, mining machine
 H8:5e6    FUNC     Cockpit_DockingWarnings  # "Undercarriage down" etc.
 H8:6b6    FUNC     Cockpit_Update       # Mod24 slot 3: per frame, through Cockpit_FlightStates by PlayerFlightState
 H8:68a    FUNC     Cockpit_UpdatePlayer # Mod24 slot 5: the player's ship, through the same table
 H8:52c    FUNC     Cockpit_PlayerTimers # Mod24 slot 6, D1 = elapsed: counts down H4:3ee and H4:476 (laser heat?)
 H8:6c4    OBJECT   Cockpit_FlightStates # PlayerFlightState -> {slot 5 offset, slot 3 offset}, 29 states
 H4:3d4    OBJECT   PlayerFlightState    # see the comment below
-H4:3e6    OBJECT   HyperspaceTimeLeft   # set by Hyperspace_Jump; state $44 counts it down
-H8:1abc   FUNC     Cockpit_StartJump    # state 8: hyperspace cloud left behind, tunnel view
-H8:1b9e   FUNC     Cockpit_DrawTunnel   # draws model $122/$120 as the hyperspace or bay view (tentative)
-H8:1cd6   FUNC     Cockpit_JumpCountdown  # state $44: on arrival -> $6C in space, or $70 at a surface port
+H4:3e6    OBJECT   FlightStateTimer           # shared timer for states $08 (jump), $10/$14 (docking $70000), $18-$44 (bay sequence), $58 (death $3CAE6)
+H8:1abc   FUNC     Cockpit_InHyperspace       # state $08 for the whole jump; counts H4:3e6 down by FrameTicks>>16, draws the hyperspace view, then Cockpit_HyperspaceArrive
+H8:1b9e   FUNC     Cockpit_DrawBayModel       # temporary $11E-byte object on the stack, model D6 ($120/$122/$126), +$74 = D5, distance D4; +$F6 = bay digit, or the parent's +$F6 text for $122
+H8:1cd6   FUNC     Cockpit_LaunchExit         # state $44, last launch stage; sounds $22, $13; -> $6C (orbital, +$118 bit 5 clear) or $70 (+$118 bit 5 set)
 # PlayerFlightState (tentative where marked ?):
-#   $00 free flight     $04 ?     $0C approaching a docking bay (H4:3dc = bay)     $10 docking, $14 landing (sound $22)
-#   $08 jump started; $18-$40 hyperspace tunnel stages; $44 in hyperspace until HyperspaceTimeLeft runs out
-#   $6C/$70 just arrived, until the parent's +$74 clears -> $4C/$48
-#   $48 inside a starport's control zone; $4C leaving it (-> $00 beyond 200 km)
-#   $50 docked: event 5 -> $54 docked (a new game starts here)     $58 player's ship destroyed
-#   $5C -> $60 and $64 -> $68 landed (Mod94 needs $68 to drop a mining machine) ?
+#   $00 free flight     $04 autopilot (Mod64 AI flies the ship to the target port)     $08 in hyperspace (whole jump)
+#   $0C approaching a docking bay (H4:3dc = bay)     $10 bay of a +$118 bit 5 port (surface hangar?), $14 orbital bay
+#   $18-$30 carried into the bay: bay models $122 (entrance), $126 (lift?), $120 (hangar) on FlightStateTimer
+#   $34-$40 the launch, the same sequence in reverse; $44 last launch stage -> $6C (orbital) or $70 (bit 5 port)
+#   $6C/$70 just launched, until the parent's +$74 clears -> $4C/$48
+#   $48 take-off / inside a starport's control zone; $4C leaving it (-> $00 beyond 200 km)
+#   $50 docked: event 5 -> $54 docked (a new game starts here)     $58 player's ship destroyed (camera circles it)
+#   $5C -> $60 landed on an open pad (+$118 bit 6)     $64 -> $68 landed away from a port (event $0E; Mod94 needs $68)
 H10:30    FUNC     Starport_Init        # Mod6C slot 0
 H10:3b2   FUNC     Comms_Activate       # Mod6C slot 1 (F4): docking/landing requests, messages, fines
 H10:4a    FUNC     Starport_Event       # Mod6C slot 2: landing fee and daily berthing charges
@@ -776,3 +778,663 @@ H11:3852  FUNC     DestroyDrive         # object +$A6 = 1 (no working drive?); i
 H7:18fe2  FUNC     Starport_Service     # Mod44 slot 7, D1: 0 find the starport of object D0, 1 assign a bay (approach vector),
 #   2 leave the bay, 3 docking (wait while +$9F = 3), 4 docked, 5 ask for launch clearance; more (police D1 = 9)
 
+# Sound driver (hunk 3) and hunk 6 helpers
+# ---- Hunk 3: sound driver. Channel numbering: the driver counts channels 1-4 (= Paula AUD0-AUD3); names use Aud0-Aud3.
+H3:5e     FUNC     Sound_QueueEffect    # H3:0 = effect, D1 = volume: restarts it on its own channel if already playing (ignored if D1 is below the current volume), else takes a free channel 4..1, else steals one with no object sound; queues it in EffectPendingChannels; result channel in H3:44 ($FF = none)
+H3:5c4    FUNC     Sound_StopEffect     # stops the channel whose current effect equals SoundCommandWord, then clears it (the body of StopSoundEffect)
+H3:64e    FUNC     Sound_StopAllEffects # stops Aud3..Aud0 (DMA off, owners cleared) and clears the four effect channel records; under SoundDriverBusy
+H3:6e6    FUNC     Music_StartFadeIn    # D0 = ticks per step: MusicFadeMode = 1, MusicAttenuation = $40 (silent), counted down to 0 by Sound_Update; only Music_StartTrack uses it (track 10, D0 = $13)
+H3:716    FUNC     Sound_UpdateObjectSound  # body of PlayObjectSound: D0 = sample (1 = H3:9bac, 2 = H3:9b66, else H3:9af6), D1 = volume 1-$40, D2 = period, D3 = key (object +$76). Refreshes the slot with that key, else claims a free or the quietest ObjectSoundSlots entry and starts effect 1-4 on a channel
+H3:964    FUNC     Sound_ClaimObjectSlot    # A1 = slot: marks it active, clears the object-sound flag of the channel it held, then falls into Sound_FillObjectSlot
+H3:9aa    FUNC     Sound_FillObjectSlot     # A1 = slot: +2 = D0, +4 = volume D1, +6 = period D2, +8 = key D3, +$A = sample A0, age +$10 = 0
+H3:9c8    FUNC     Sound_RefreshObjectSlot  # A0 = A1, age = 0, falls into Sound_ApplyObjectSlot
+H3:9ce    FUNC     Sound_ApplyObjectSlot    # A0 = slot: writes its volume and period straight to its Paula channel (AUDxVOL/AUDxPER); drops the slot if a sound effect now owns that channel
+H3:afa    FUNC     Music_StartTrack     # MusicTrackRequest = track: clears all 8 channel records, points the 4 music records at the track's 4 pattern lists (MusicTrackTable), sets record IDs, attenuation 0; track 10 fades in
+H3:c2c    FUNC     Sound_VBlank         # called by VBlankServer every vertical blank; skips Sound_Update while SoundDriverBusy
+H3:c38    FUNC     Sound_Update         # one driver tick: music fade, object-sound ageing (volume -1 per tick after $33 ticks unrefreshed, freed below 2), then for each of Aud0-Aud3: start a queued effect, run the effect record on the real channel and the music record on a dummy register block, or the music record on the real channel
+H3:e1c    FUNC     Sound_EndObjectSound # D0 = channel 1-4: clears that channel's object-sound flag and stops it (Sound_StopAudN)
+H3:f10    FUNC     Sound_MusicAud0Muted # music record 1 (H3:1812) with attenuation, registers = MutedPaulaRegs, no DMA writes
+H3:f34    FUNC     Sound_StartEffectAud0    # queued effect for Aud0: silence the channel, drop object slots on channel 1, stream = SoundEffectTable[n] into record H3:1946, clear the queue entry
+H3:fb0    FUNC     Sound_EffectAud0     # effect record H3:1946 on AUD0 (DMA bits $8201/$0001), no attenuation
+H3:fd4    FUNC     Sound_MusicAud0      # music record 1 (H3:1812) on AUD0 with attenuation
+H3:106c   FUNC     Sound_MusicAud1Muted # music record 2 (H3:1856) on MutedPaulaRegs
+H3:1090   FUNC     Sound_StartEffectAud1    # queued effect for Aud1 into record H3:198a (no object-slot check, unlike Aud0)
+H3:10bc   FUNC     Sound_EffectAud1     # effect record H3:198a on AUD1 ($8202/$0002)
+H3:10e0   FUNC     Sound_MusicAud1      # music record 2 (H3:1856) on AUD1
+H3:1178   FUNC     Sound_MusicAud2Muted # music record 3 (H3:189a) on MutedPaulaRegs
+H3:119c   FUNC     Sound_StartEffectAud2    # queued effect for Aud2 into record H3:19ce
+H3:11c8   FUNC     Sound_EffectAud2     # effect record H3:19ce on AUD2 ($8204/$0004)
+H3:11ec   FUNC     Sound_MusicAud2      # music record 3 (H3:189a) on AUD2
+H3:1286   FUNC     Sound_MusicAud3Muted # music record 4 (H3:18de) on MutedPaulaRegs
+H3:12aa   FUNC     Sound_StartEffectAud3    # queued effect for Aud3 into record H3:1a12
+H3:12d6   FUNC     Sound_EffectAud3     # effect record H3:1a12 on AUD3 ($8208/$0008)
+H3:12fa   FUNC     Sound_MusicAud3      # music record 4 (H3:18de) on AUD3
+H3:1658   FUNC     Sound_StopAud0       # DMACON off, AUD0PER = 1, AUD0VOL = 0, EffectOnChannels[0] = 0; also the target of Music_CmdEndEffect for record ID 8
+H3:167c   FUNC     Sound_StopAud1       # same for AUD1 (record ID 7)
+H3:16a0   FUNC     Sound_StopAud2       # same for AUD2 (record ID 5)
+H3:16c4   FUNC     Sound_StopAud3       # same for AUD3 (record ID 6)
+H3:16e8   FUNC     Sound_SilenceAud0    # DMACON off, period 1, volume 0, owner kept
+H3:1702   FUNC     Sound_SilenceAud1    # same for AUD1
+H3:171c   FUNC     Sound_SilenceAud2    # same for AUD2
+H3:1736   FUNC     Sound_SilenceAud3    # same for AUD3
+H3:263d8  FUNC     StopMusic            # CurrentMusicTrack = -1, MusicFadingOut = 0, attenuation 0, starts track 9 (a silent loop); from ChipInit_26314 and Music_PlayNext
+H3:264ee  FUNC     Music_PlayNext       # after a track ends (MusicTrackEnded) or a fade-out completes (VBlankServer): OptContinuousMusic ? PlayMusic(-1) (random enabled track) : StopMusic
+# Music_UpdateChannel stream command handlers (Music_CommandTable entries; stream word = 4 * index)
+H3:1570   LABEL    Music_CmdHalt        # $00: nop/rts without advancing the stream, so the channel re-reads this word every tick and stays put
+H3:15ac   LABEL    Music_CmdSetInstrument   # $04 ptr: instrument record (word mode, long start, word length [, long loop start, word loop length]); mode 0 goes straight to AUDxLC/LEN, else stored at +$26..+$30
+H3:15dc   LABEL    Music_CmdNextPattern # $08: next pattern pointer from the record's pattern list (+$1A); a 0 entry restarts the list from +$1E (the song loops)
+H3:15f6   LABEL    Music_CmdSetEnvelope # $0C ptr: envelope block = header long (to +$3E) then volume words to $FF (holds the last); start kept at +$22
+H3:1604   LABEL    Music_CmdSlide       # $10: four words to +$08..+$0E: direction (1 = period up, else down), step, target period, start delay
+H3:1610   LABEL    Music_CmdVibrato     # $14: on (+$10 = 1) with six words to +$32..+$3C: counter, rate, up step, down step, delay, delay reload
+H3:1626   LABEL    Music_CmdSlideOff    # $18
+H3:162e   LABEL    Music_CmdVibratoOff  # $1C
+H3:14ee   LABEL    Music_CmdRest        # $20 n: silence (envelope = H3:260b6, AUDxVOL = 0) for n ticks
+H3:1636   LABEL    Music_CmdEndEffect   # $24 and $28: stops the Paula channel of an effect record (ID 5-8 -> Sound_StopAud2/3/1/0) and halts; no-op halt for music records
+H3:1594   LABEL    Music_CmdFilterOn    # $2C: clears CIA-A PRA bit 1 ($BFE001): audio low-pass filter (power LED) on
+H3:15a0   LABEL    Music_CmdFilterOff   # $30: sets that bit: filter off
+H3:1750   LABEL    Music_CmdSetMarker   # $34: record +$42 = 1 (cleared at the next word fetch); nothing reads +$42 (tentative purpose)
+H3:1574   LABEL    Music_CmdLoop        # $38 count, loop ptr, exit ptr: count <> 0 -> decrement it in place and jump to loop ptr, else jump to exit ptr
+H3:264e6  LABEL    Music_CmdTrackEnd    # $3C: MusicTrackEnded (Globals+$4000) = $FF and halt; VBlankServer then calls Music_PlayNext
+# Driver data
+H3:0      OBJECT   SoundEffectRequest   # long: effect number for Sound_QueueEffect (PlaySoundEffect*, Sound_UpdateObjectSound)
+H3:8      OBJECT   MusicTrackRequest    # long: track for Music_StartTrack (1-8 selectable, 9 = silence, 10 = with fade-in)
+H3:c      OBJECT   MusicHold            # word: music records not updated while set (raised by Music_StartTrack during set-up)
+H3:e      OBJECT   SoundEffectsIdle     # word: 1 = no effect running (InitSound, StopAllSoundEffects); cleared by every PlaySoundEffect* call
+H3:10     OBJECT   MusicAttenuation     # word 0 (full) .. $40 (silent), subtracted from music envelope volumes; VBlankServer fades it via the long at H3:10
+H3:14     OBJECT   EffectPendingChannels    # 4 longs, Aud0-Aud3: effect queued by Sound_QueueEffect, started by Sound_StartEffectAudN
+H3:24     OBJECT   EffectOnChannels     # 4 longs, Aud0-Aud3: effect number playing (0 = none; object sounds clear it)
+H3:34     OBJECT   ObjectSoundOnChannels    # 4 words, Aud0-Aud3: an object sound holds the channel
+H3:44     OBJECT   EffectChannelChosen  # word: channel 1-4 picked by Sound_QueueEffect, $FF = none
+H3:4a     OBJECT   SoundDriverBusy      # word: Sound_VBlank skips the tick while set
+H3:56     OBJECT   MusicFadeMode        # word: 0 none, 1 fade in, 2 fade out; H3:58 tick counter, H3:5a ticks per step
+H3:a50    OBJECT   ObjectSoundStreams   # 4 x $18-byte effect streams (effects 1-4): SetEnvelope, SetInstrument (sample +8 patched), note (period +$C, 200 ticks), EndEffect; volume patched at +$14
+H3:ab0    OBJECT   ObjectSoundSlots     # 4 x $12: +0 active, +2 sample type, +4 volume, +6 period, +8 key, +$A sample, +$E channel 1-4, +$10 ticks since refreshed
+H3:1772   OBJECT   MusicTrackTable      # tracks 1-10, 16 bytes each: 4 pattern-list pointers (Aud0-Aud3); code indexes it from H3:1762 (track 0)
+H3:1812   OBJECT   MusicChannels        # 4 channel records of $44 bytes, IDs 1-4 = Aud0-Aud3 (layout in report)
+H3:1946   OBJECT   EffectChannels       # 4 channel records of $44 bytes: H3:1946 ID 8 Aud0, H3:198a ID 7 Aud1, H3:19ce ID 5 Aud2, H3:1a12 ID 6 Aud3
+H3:1a56   OBJECT   MutedPaulaRegs       # dummy AUDxLC/LEN/PER/VOL block: music records write here while an effect owns the channel
+H3:25e0   OBJECT   SoundEffectTable     # longs, entries 1-39 = effect stream pointers (1-4 = ObjectSoundStreams); entry 0 unused
+H3:264d6  OBJECT   EffectDistanceVolume # 15 bytes: volume by distance 0-14 for PlaySoundEffectAt (50,50,50,49,47,45,40,30,20,10,5,3,2,1,1)
+H4:410f   OBJECT   MusicFadingOut       # Globals+$3FFB: set by FadeOutMusicUnlessContinuous; VBlankServer raises MusicAttenuation by 1 per 4 vblanks, at $40 calls Music_PlayNext
+H4:4114   OBJECT   MusicTrackEnded      # Globals+$4000: set by Music_CmdTrackEnd, cleared by InitSound; VBlankServer calls Music_PlayNext
+H3:2632e  FUNC     StopAllSoundEffects  # (A5_01B6): Sound_StopAllEffects, SoundEffectsIdle = 1; music keeps playing
+# ---- Hunk 6
+H6:64e    FUNC     Mul64By32x8          # D1:D0 = (D3:D2 * D4) << 3, unsigned, 68020 mulu.l; core of A5Fn_0240 (which does (D3:D2 - D1:D0) * D4 * 8, signed)
+H6:7a0    FUNC     ScaleVectorBy64      # (D4, D5, D6) longs * signed 64-bit D3:D2 / 512 -> 64-bit (D3:D0, D4:D1, D5:D2); used by A5Fn_0246
+H6:7a4    FUNC     ScaleVectorBy64Pos   # second entry, D3:D2 >= 0 (the negative path negates, calls this, negates the results)
+H6:7a6    FUNC     ScaleVectorBy32      # third entry, D3 = 0: D2 >> 7, normalised to 15 bits and shifted back after
+H6:7b0    FUNC     ScaleVectorBy16      # core: (D4, D5, D6) * D2.w (<= $7FFF), 48-bit products >> 2
+H6:a42    FUNC     EnergyBombHitObject  # ForEachObject callback from A5Fn_036C: A0 = object, A1 = bomber; ships only (model +$5A <= $4E), not the bomber, A5Fn_0312 range D7 <= $11 -> DamageObject $105 (tentative: energy bomb)
+H6:bc0    FUNC     ComputeWeaponDamage  # FireWeapon: class from FiringWeaponType bits 3-6, base from word table H6:ba4; pulse classes (<4): effect $A, heat +$BE += base*8, refire +$BC = $795C ($FFFF for class 3), damage = base * (FrameTicks / refire); beam classes: effect $B, damage = base * FrameTicks/256, heat by shift table H6:c52; BurnFuel; D0 = damage for DamageObject
+H6:9e6    FUNC     DetonateEnergyBomb   # (A5_036C): needs flag $400 in +$9E (cleared), frees 4 t of capacity, explosion flags, effect $1B, EnergyBombHitObject on every object; key 'b' in the cockpit (tentative)
+H4:36b    OBJECT   FiringWeaponType     # Globals+$257: weapon type byte FireWeapon is firing ($9A against model $7C gives fragments: mining laser, tentative)
+
+# Hunks 10-12: comms, status and contracts, law, hyperspace, mining, galaxy
+# ---- Hunk 10: Mod6C (comms, starport services) ----
+# Key facts used below: the Comms menu is a list of 24-byte entries at H4:2a7e (Globals+$296A), max 45,
+# count H4:2ee0, scroll H4:2ede. Entry = {word D5 parameter, word string ID, D1, D2, D3, D4, A0}.
+# Selecting an entry dispatches on (string ID - $9800) through the table at H10:852, so
+# CommsActionCase_NN is the handler for string $98NN (e.g. _57 = $9857 "Agreed, I'll do it Sir").
+# H4:2ee8 = current starport page: 0 Services, 2 video link, 4 Bulletin Board, 6 Stockmarket,
+# 8/$A/$10 shipyard pages ("Go Back" -> $980A), $C ship view ("Go Back" -> $980F), $E mission list.
+H10:132   FUNC     Starport_RefreshPage     # rebuilds the current page (switch on H4:2ee8) after event $0F/$19 while the screen is open; called only from Starport_Event
+H10:1b0   FUNC     Starport_DrawPage        # D0 = page: title (H4:2ee2, parent +$F6 as {3017}), rows from scroll H4:2ede (rows per page in table H10:18c), "More..." ($98D2) and scroll arrows
+H10:212   FUNC     Starport_DrawListRow     # one row of Starport_DrawPage: button bitmap(s) then DrawStringId; D5 < 0 for the "More..." row (tentative)
+H10:324   FUNC     Starport_MessageAndServices # Comms_ShowText, then redraw page 0 (Services): SetPalette, ClearView, Starport_DrawPage(0), video panel, cargo space, swap
+H10:34a   FUNC     Starport_MessageAndBulletinBoard # same tail as Starport_MessageAndServices but page 4 (move.w #4); used when the Bulletin Board is empty/rebuilt
+H10:392   FUNC     Comms_OpenContactList    # sets Mod6C header-copy byte 3 bit 0 (Globals+$73), contact-list timer $54F42, then clears the menu
+H10:3a0   FUNC     Comms_ClearMenu          # clr.b H4:408b then falls into Comms_ClearMenuItems
+H10:3a4   FUNC     Comms_ClearMenuItems     # first menu entry, count H4:2ee0 and scroll H4:2ede = 0
+H10:45e   FUNC     Comms_AddStarportCallback # ForEachObject callback from Comms_Activate: object +$118 bit 4 (starport), parent +$44 = D2, +$5F <= $13 -> menu item $9800 (dock) or $9801 (land, +$118 bit 5)
+H10:48e   FUNC     Comms_AddMenuItem        # appends {D5:D0, D1-D4, A0} to the 45-entry menu at H4:2a7e, count H4:2ee0 += 1; D0 = string ID (= action)
+H10:51c   FUNC     Comms_DisplayMessage     # stores D0-D3/D7/A0/A2 as the current message (H4:2ebe..), timer H4:2eba = $2F54D, then falls into Comms_RedrawMessage
+H10:52a   FUNC     Comms_RedrawMessage      # unless the player is dead ($58): Mod2C slot 7 (D0=1,D1=$60) clears the console, then draws the saved message (icon, sender name at A3+$F6, text)
+H10:5a0   FUNC     Comms_ShowText           # A0 = A2, A2 = A3, D7 = -1 (no sound), bra Comms_DisplayMessage; the reply/status text every CommsActionCase prints
+H10:7d8   FUNC     Comms_RestoreConsole     # unless dead or H4:2ee4 bit 0: Mod2C slot 7 with D0 = 0, D1 = $60 (Mod6C's module offset) (tentative: restores the console panel)
+H10:7f4   FUNC     Comms_CloseContactList   # clears Globals+$73 bit 0 and removes the hotspots for keys '1'-'5'
+H10:818   FUNC     Comms_SelectMenuItem     # D0 = row: entry = H4:2a7e + 24*D0, icon beep (sound $14), jump through H10:852 on string ID - $9800
+H10:1ae2  FUNC     Comms_PickStarportInSystem # builds the system in H4:2de6 into the scratch object area H4:538c (InitObjectSlots, Mod1C slot 7 D0=3, Mod0C slot 7 D2=0/1), then picks a random starport -> H4:2f20 (tentative); used by $981E and $9856 adverts
+H10:1b54  FUNC     Comms_PickStarportCallback # ForEachObject callback for Comms_PickStarportInSystem: counts down H4:3ac over objects with +$118 bit 4, stores the chosen +$5D in H4:2f20
+H10:21da  FUNC     Comms_FindMissionTargetCallback # ForEachObject callback from CommsActionCase_54 (military mission video link): object with model $7E/$80/$82 -> H4:2f20 (tentative: the installation to film or bomb)
+H10:23e4  FUNC     Comms_RemoveMissionOffer # finds the 24-byte entry in the list at H4:2754 equal to the selected offer (H4:2ef6..2f0e) and closes the gap; called on "Agreed, I'll do it Sir" ($9857)
+H10:25a0  FUNC     Comms_PermitBitForSystem # D1 = system ID -> D0 = award bit $0D/$0C/$0E (Guardian's / Ross 128 Prison / Commune Visitor's Permit, strings $9C6B+bit), Z set if D1 is one of the three
+H10:267e  FUNC     Comms_ShowAdvertReply    # D2 = (A1), D0 = $9916 "<c3>{3019}\n<c4>{301C}", bra Comms_ShowText (tentative: the advertiser's answer line)
+H10:2738  FUNC     Starport_RemoveAdvert    # clears bulletin-board advert D5 (starport record H4:2ef2 +$7E + 16*D5)
+H10:27f2  FUNC     Starport_RedrawPage      # ClearView, title, Starport_DrawPage, cargo space, "Go Back" button if the page has one (table H10:283c), palette, video panel, swap
+H10:2826  FUNC     Comms_DrawVideoAndSwap   # Comms_DrawVideoLink then SwapScreenBuffers (shared tail)
+H10:284e  FUNC     Starport_DrawGoBack      # bitmap at (200,157) and "Go Back..." ($98D3)
+H10:2872  FUNC     Starport_ArrestPlayer    # unpaid fine at midnight (Starport_Event, event $0F): ClearScreen, arrest text with the station's portrait/name, waits for a key, GameTimeHi += 365 + random, then A5Fn_035A (restart)
+H10:2b3e  FUNC     Shipyard_SetupShipView   # D0 = model: page $C, camera distance from the model's size, scale-bar length H4:2fc8 = 4500/size, lighting and palette for the rotating ship
+H10:2bf2  FUNC     Comms_DrawVideoPanel     # DrawQuad over (22,1)-(136,118), the portrait/video area
+H10:2c06  FUNC     Shipyard_DrawScaleBar    # three lines at x 4..4+H4:2fc8, y $82-$85 (tentative: the size scale under the ship view)
+H10:2dee  FUNC     Comms_DrawPortrait       # Mod74 slot 7 with D0 = seed H4:2eec, D1 = H4:2ef0 (Portrait_Draw)
+H10:2e00  FUNC     Comms_DrawVideoLink      # H4:2f18 = 0: Comms_DrawPortrait; else the empty panel and "Connecting Video..." ($98C2)
+H10:2e1e  FUNC     Comms_DrawMessageIcon    # message sender bitmap at (89,169), picked by D3 bit 0, plus an overlay for D7 bits 1-2 = 2 or 6 (tentative)
+# ---- Hunk 11: Mod7C (F3 status screens, contracts) ----
+# Pages (H4:338c): 0 equipment, 2 profile, 4 crew, 6 cargo, 8 passengers/parcels, $A military/assassination contracts, $C mining machines.
+H11:26c   FUNC     Status_DrawEquipmentPage # page 0, $9C02: equipment names for the bits of player +$9E | +$A2, drive/hull/shield line ($9C0F), guns from +$A7/+$A8
+H11:3aa   FUNC     Status_ClearShipPanel    # DrawQuad with the fixed box at H11:218 before the ship model is drawn (tentative)
+H11:43a   FUNC     Status_ShowPage          # D0 = page -> H4:338c; draws that page in both buffers, then the rotating ship
+H11:460   FUNC     Status_DrawShipModel     # Status_ClearShipPanel, copy of the player object, camera from H4:2fa2.., MatrixFromAngles, draw
+H11:7ae   FUNC     Status_PostMessage       # D7 = -1, jmp Mod6C slot 7 (Comms_ShowMessage without sound)
+H11:826   FUNC     Status_RedrawCargoPage   # Status_DrawCargoPage, swap, again, ship model (after refuel/jettison)
+H11:8b2   FUNC     Status_DrawCargoPage     # page 6, $9C03: every non-zero CargoTonnes entry in two columns ($9C10/$9C11)
+H11:930   FUNC     Status_DrawPassengerPage # page 8, $9C04: up to 13 of the H4:2fae contracts
+H11:9f4   FUNC     LegalStatusString        # D0 = record points -> D1 = $9C45 Clean .. $9C49 Fugitive (thresholds 1, 5500, 20000, 100000 at H11:9c8)
+H11:a06   FUNC     Status_DrawProfilePage   # page 2, $9C05: Elite rating (CombatRatingPoints vs H11:9a4), ranks, legal status, crimes (CrimeFlags, $9E02+n), awards (H4:350e, $9C6B+n)
+H11:af8   FUNC     Status_DrawCrewPage      # page 4, $9C06: H4:3490 crew of 6 bytes at H4:3492, cash owed H4:350a ($9C17)
+H11:b9a   FUNC     Status_DrawContractsPage # page $A, $9C07: the H4:3390 military/assassination records ($2A bytes at H4:3392)
+H11:cc6   FUNC     Status_DrawMiningPage    # page $C, $9C08: MiningMachines; $A201 "In Cargo Bay" when record +0 = 0, prospect $A202 + record +$1F
+H11:d2e   FUNC     Status_DrawTitle         # ClearView, then DrawStringId D0 at the title position
+H11:dc8   FUNC     Contract_SendHitShip     # D1 = PlayerObjectSlot, jmp Mod64 slot 7; Mod7C slot 7 calls it 1-3 times by chance per contract type (tentative: ships sent after the player)
+H11:1128  FUNC     AdjustFederalRank        # D0 = change: AwardMedal (sender $9C66 Local Federal HQ), Contract_AdjustRank on FederalRankPoints (names from $9C4A)
+H11:114c  FUNC     AdjustImperialRank       # same for ImperialRankPoints (names from $9C57, sender $9C65 Local Imperial HQ)
+H11:1170  FUNC     Contract_AdjustRank      # D2 = rank points, D0 = change (saturating), thresholds H11:9da; announces promotion $9C36 (with music) or demotion $9C37
+H11:1214  FUNC     AwardMedal               # D4 = award bit (none if negative): sets it in H4:350e and posts $9C6A "Please take this {3019} medal" with $9C6B+bit, music 7
+H11:14a4  FUNC     Contract_MatchTargetName # ForEachObject callback: object +$F6 name equal to the mission record's +$12 name -> its slot in H4:338d
+H11:14c4  FUNC     Contract_ResolveMissions # on return to a mission's origin (+$26 = CurrentSystem): pay +$10 x 10 or not ($9C26-$9C2B), adjust CombatRatingPoints or rank, remove the record
+H11:1680  FUNC     Status_NextPage          # advances H4:338c by 2, skipping empty pages (crew, cargo, passengers, missions, mining), then Status_DrawPageIcon
+H11:16da  FUNC     Status_DrawPageIcon      # bitmap for the current page from the table at H11:1670, at (32,188), both buffers
+H11:16ec  FUNC     Status_DrawCargoSpace    # $9C38: remaining/used cargo space, cabins, cash
+H11:1706  FUNC     Status_DrawText          # D4 = 15, D7 = 0, jmp DrawStringId (shared tail of the page drawers)
+# ---- Hunk 11: Mod84 (law) ----
+H11:2eea  FUNC     Law_WitnessCallback      # ForEachObject callback of Law_FindWitness: police (controller $0B, kind +$EC = $0A) or starport (controller 1, +$118 bit 4); keeps the smallest +$5F, the nearest starport in H4:3534
+# ---- Hunk 11: Mod8C (hyperspace) ----
+H11:35f4  FUNC     Hyperspace_EnterSystem   # D6 = new system: shifts CurrentSystem into SystemHistory, CurrentSystem = D6, rebuilds it through Mod1C and Mod0C slot 7 (Hyperspace_Service D0 = 0)
+H11:3884  FUNC     Hyperspace_PlaceShip     # A0 = ship: random position (A5Fn_024C), zero +$13, +$62..+$6C, +$8A..+$8F, +$C6..+$D1 (tentative: arrival placement)
+# ---- Hunk 11: Mod94 (mining) ----
+H11:3a0a  FUNC     Mining_FindBodyCallback  # ForEachObject callback: object +$F6 equal to the machine record's +$20 name -> machine object (A1) parent +$44 = that object
+H11:3d88  FUNC     Mining_TakeCarriedMachine # removes the first record with system 0 (machine in the hold), count and H4:3540 -1; D0 = -1 if one was found
+H11:3dc0  FUNC     Mining_FindCarriedMachine # first MiningMachines record with system 0 (in the hold); D0 = -1 found, A0 = record, D7 = index
+H11:3de0  FUNC     Mining_FindMachineBySlot # D0 = object slot: record whose +$1E matches; D0 = -1 found
+# ---- Hunk 12: Mod1C (galaxy, galactic map) ----
+H12:1c4e  FUNC     Galaxy_UnpackSystemCoords # A1 = 3 position bytes in a sector record: D0/D1 = sector X/Y << 16 | byte*512 - $8000, D2 = depth
+H12:1eb8  FUNC     Galaxy_RestoreConsole    # Mod2C slot 7 with D0 = 0, D1 = $10 (Mod1C's module offset) (tentative)
+H12:1ec4  FUNC     Galaxy_RestoreConsoleAndIcon # D0 = 0, Mod2C slot 7 (D1 = $10), then clear H4:547 and draw bitmap H12:7f5c at (256,188)
+H12:1ec8  FUNC     Galaxy_ClearConsoleAndIcon # as above with D0 = 1, D2 = 0 (clears the console for text, tentative)
+H12:1ed6  FUNC     Galaxy_ResetConsoleIcon  # clear H4:547, bitmap H12:7f5c at (256,188)
+H12:1ede  FUNC     Galaxy_DrawConsoleIconA0 # A0 = bitmap at (256,188), both buffers
+H12:1ee2  FUNC     Galaxy_DrawConsoleIconD0 # A0 = bitmap at (D0,188), both buffers
+H12:2682  FUNC     Galaxy_SystemName        # A0 = buffer, D3/D4 = sector, D5 = index: StarNameStrings for special sectors, else two syllables from H12:27ac plus a third, capitalised
+H12:279c  FUNC     Galaxy_CopyNameSyllable  # copies the 4-byte-slot syllable (D3 & $7C) from the table at H12:27ac to A0
+H12:282c  FUNC     Galaxy_DrawMapStar       # system at D3/D4 within 2 sectors of the centre: rotate into view and draw it as an object (model D0) (tentative)
+H12:288a  FUNC     Galaxy_DrawConsoleReadout # console text: H4:4d4, H4:4e6, the selected system's distance H4:528 (string $13C), H4:53c
+H12:28f6  FUNC     Galaxy_DrawMapButton     # bitmap H12:84f8 at (240,186), both buffers (tentative: Mod1CFn_08 picks it or Galaxy_DrawMapButtonA0 by Globals+$22)
+H12:28fa  FUNC     Galaxy_DrawMapButtonA0   # A0 = bitmap at (240,186), both buffers
+H12:2906  FUNC     Galaxy_DrawString        # Mod1C slot 9 expansion of D0 into H4:518a, then DrawText at D4-D6
+H12:291e  FUNC     Galaxy_SelectSystem      # D6 = system: names, distance (H4:528), Mod3C slot 7 attributes (H4:541), Mod8C slot 7 range/fuel check (H4:544)
+H12:2a62  FUNC     Galaxy_Distance          # distance between D0-D2 and D3-D5 (galactic coordinates), VectorLength16 x $C8B4, rescaled
+H12:2ee0  FUNC     Galaxy_DrawSystemTree    # AddDefaultHotspots, ClearView, then Galaxy_DrawTreeLevel over the body list at H4:538c (tentative: the system map of bodies)
+H12:2f12  FUNC     Galaxy_DrawTreeLevel     # recursive: walks body entries (+8 level, +$A type, $46 special) and draws a clickable icon per body (tentative)
+H12:2f3a  FUNC     Galaxy_DrawTreeBody      # recursive partner of Galaxy_DrawTreeLevel: AddHotspotSquare + DrawBitmapInView for one body (tentative)
+H12:8842  FUNC     Galaxy_DrawMapLabels     # region labels from H12:88e8 ({zoom limit, x, y, string}) when zoom H4:548 allows, centre disc, scale text $13E (zoom x 500) and scale bar
+H12:88d6  FUNC     Galaxy_DrawScaleLine     # A0 = colour $34, DrawLine (tail of Galaxy_DrawMapLabels)
+H12:897a  FUNC     Galaxy_DrawDensity1x1    # galactic map background: density per screen cell (GalaxyDensityAtZoom), plotted through a table of routines, 1-pixel cells
+H12:89ec  FUNC     Galaxy_DrawDensity2x2    # same with 2x2 cells (routine +8)
+H12:8a70  FUNC     Galaxy_DrawDensity4x4    # same with 4x4 cells (routine +$10)
+H12:8c38  FUNC     GalaxyDensityAtZoom      # D2 = zoom H4:548 - 1, then falls into GalaxyDensity
+# ---- Globals ----
+H4:2a7e   OBJECT   CommsMenu                # 45 x 24-byte entries {word param, word string ID, D1, D2, D3, D4, A0}; Comms_AddMenuItem
+H4:2ee0   OBJECT   CommsMenuCount
+H4:2ede   OBJECT   CommsMenuScroll
+H4:2ee8   OBJECT   StarportPage             # 0 Services, 4 Bulletin Board, 6 Stockmarket, $A/$C/8/$10 shipyard, $E mission list
+H4:2fae   OBJECT   ContractCount            # passenger/parcel contracts, max 59
+H4:2fcc   OBJECT   Contracts                # 16 bytes each: +0 pay, +2 flags, +4 destination, +8 deadline day, +$C client (see REPORT)
+H4:3390   OBJECT   MissionCount             # military/assassination missions, max 6
+H4:3392   OBJECT   Missions                 # $2A bytes each (see REPORT)
+H4:3490   OBJECT   CrewCount                # max 20
+H4:3492   OBJECT   Crew                     # 6 bytes each: +0 long (name seed, tentative), +4 weekly wage (Cash units)
+H4:350a   OBJECT   CrewWagesOwed            # unpaid wages, "Cash Owed to crew" ($9C17)
+H4:350e   OBJECT   AwardFlags           # bit n = string $9C6B+n: medals 0-11, permits 12-14 (Ross 128 Prison, Guardian's, Commune Visitor's), then Navigation Aid...; bits 12-14: permits for three special systems; arriving without one = crime 9 (Cockpit_HyperspaceArrive)
+H4:3524   OBJECT   FinesByJurisdiction      # longs: FinesOwed saved on jump-out, reloaded on arrival
+H4:478    OBJECT   PassengerReputation      # 0-5: +1 per completed contract, -2 per failure; 5 allows "I want more money" (+10%, $9910) (tentative)
+H4:3fc    OBJECT   CabinsUsed               # += (flags & $FF) >> 2 + 1 per passenger contract
+H4:528    OBJECT   SelectedSystemDistance   # Galaxy_Distance to the map selection; Hyperspace_Jump passes it as D1
+H4:548    OBJECT   GalaxyMapZoom            # divisor for map coordinates; GalaxyDensityAtZoom uses it - 1
+
+# Hunks 8-9: cockpit, console, preferences and files, traffic
+# ---- Hunk 8, Mod24 (cockpit) ----
+H8:4a4    FUNC     Cockpit_ResetWeaponPanel   # clears H4:3d5 bit 3; if it was set redraws the panel (Cockpit_DrawPylons), else Cockpit_RemovePanelHotspots
+H8:7be    FUNC     Cockpit_AtmosphereEffects  # below 20000 km: heat (H4:476 += speed>>4, DamageObject on overflow) unless +$9E bit 14 (Atmospheric Shielding); wind noise (OptWindNoise); air drag on +$62/+$66/+$6A above speed 3000; spawns AI-state-$54 scenery from the table at H8:9c4 by parent model $7A-$98
+H8:bd0    FUNC     Cockpit_StationZoneWarning  # first time only: H4:3d7 = 6 and a Comms message; Cockpit_Tick counts it down (crime via Mod84 at -8)
+H8:bec    FUNC     Cockpit_StationZoneMessage  # Comms_ShowMessage, then the H4:3d7 countdown step (Cockpit_Tick's body)
+H8:e40    FUNC     Cockpit_LeaveBay           # if H4:3dd == 0: Starport_Service D1 = 2 (leave the bay) for the player at PlayerParentPtr
+H8:e5a    FUNC     Cockpit_CheckSurroundings  # A5Fn_031E: flags -> H4:491, altitude -> H4:3c8; fuel scoop (+$9E bit 4) near models $92-$AE: +1 t FuelTonnes; star heat; without +$9E bit 1 live animals rot to meat, slaves to fertilizer
+H8:f76    FUNC     Cockpit_SpaceEffects       # flight outside the atmosphere: beyond 20000 km space dust (AI state $60), else the AI-state-$54 scenery spawn; stops the wind sound
+H8:1064   FUNC     Cockpit_SpawnNearbyRock    # 1 in 10, while the parent is slot $72 and H4:353c < H4:353d: an object (AI state $58, kind -4) near the player (tentative)
+H8:113c   FUNC     Cockpit_ScaleControlRate   # D1 << 5, scaled by H4:408c and the frame time (H4:398c); throttle/rotation step (tentative)
+H8:116c   FUNC     Cockpit_ReadFlightControls # throttle keys -> set speed H4:464; mouse -> rotation rates +$86/+$88/+$8A (OptReverse*, OptEliteControls), or turret aim H4:486/488 in views 2-3
+H8:12d2   FUNC     Cockpit_ReadTurretAim      # the turret-view half of Cockpit_ReadFlightControls only (states $04, $60, $68)
+H8:12e8   FUNC     Cockpit_CheckFire          # both mouse buttons or the fire key -> FireWeapon
+H8:1322   FUNC     Cockpit_UpdateThrust       # flight model steps; +$119 counts frames to the next A5Fn_0300 frame check (reset to 13); engines on: auto-throttle to the set speed, off: only the manual thrusters (H4:40d2/40ef)
+H8:1390   FUNC     Cockpit_StopShip           # zeroes velocity +$62..+$6A, rotation +$86..+$8A, thrust +$8C..+$90, set speed H4:464; stops the engine sound
+H8:1400   FUNC     Cockpit_MovePlayerShip     # A5Fn_0246 (via FlightPlayerCase_58), A5Fn_0336 when +$11A is set, engine sound when max |thrust| > $220 (OptEngineSound, no music)
+H8:14e4   FUNC     Cockpit_DrawScene          # camera from the player's ship for view H4:3d6 (front/rear/turrets/external), background stars, A5Fn_025E draws the objects
+H8:174e   FUNC     Cockpit_HandleKeysNoFire   # thunk into Cockpit_HandleKeys without the fire check (docked, state $54)
+H8:1750   FUNC     Cockpit_FireAndHandleKeys  # Cockpit_CheckFire, then falls into Cockpit_HandleKeys
+H8:1754   FUNC     Cockpit_HandleKeys         # flight keys: pylons 1-8, m missile, e ECM?, x eject, b energy bomb?, r radar mapper, / cloud analyser, d photo/mining machine, $F7 engines/autopilot/take-off, $F9 undercarriage, $FF pick target, external-view keys
+H8:1a5c   FUNC     Cockpit_PickTargetAtMouse  # ForEachOnScreenObject(Cockpit_TargetIfUnderMouse); clears H4:3d8 when nothing is hit
+H8:1a78   FUNC     Cockpit_TargetIfUnderMouse # callback: object within 7 px of the mouse becomes the target H4:3d8, with a sound
+H8:1b56   FUNC     Cockpit_BaySequenceStep    # D0 = next state: counts the flight-state timer (H4:3e6) down by FrameTicks; at < 0 reloads $1FFFF and sets the state
+H8:1b5c   FUNC     Cockpit_BaySequenceStepD1  # same with D1 = reload value; returns two levels up (no drawing) when the cockpit screen is not shown
+H8:1de8   FUNC     Cockpit_DrawLaunchExit     # state $44 drawing: bay model $122 moving out (distance from $30000 and the timer)
+H8:1e9e   FUNC     SetMatrixIdentity          # A0 = 3x3 word matrix: $7F00 on the diagonal, 0 elsewhere
+H8:1ebe   FUNC     Cockpit_HyperspaceArrive   # end of state $08 (or event $15 in $08): state 0, normal time (Mod5C slot 7), arrival cloud (AI $6C, kind -2, +$C6 = H4:45c), permit check -> crime 9, music after hyperspace
+H8:1fa6   FUNC     Cockpit_FireMissile        # key m: LaunchMissile from the selected pylon H4:3b3 at the target H4:3d8, else a message
+H8:1fce   FUNC     Cockpit_ShowMessage        # jumps to Comms_ShowMessage (Mod6C slot 7)
+H8:1fda   FUNC     Cockpit_EjectCapsule       # key x / ship destroyed: needs +$9E bit 11 (Escape Capsule); new player object, +$9E = $4020, state $48; the old ship goes to Mod64 (AI $50, kind 1); 0 = no capsule
+H8:2482   FUNC     Cockpit_DrawObjectLabel    # ForEachOnScreenObject callback (H4:3d5 bit 2): object name, skipped when too far (+$5F > $11), a cloud, or overlapping its parent
+H8:24d6   FUNC     Cockpit_DrawTargetIndicator  # target H4:3d8: lost if no longer drawn; distance -> H4:3e2/3e4; targeting tunnels (OptShowTargetingTunnels); "Target ... km" strings $8606-$8611
+H8:26a4   FUNC     Cockpit_FindWreckCallback  # callback: a Mod64 object of kind -1 with model $BC becomes PlayerObjectPtr (camera follows the wreck after death; tentative)
+H8:26c2   FUNC     ScaleMatrixWords99         # A1 = 9 words, each * $FE00 >> 16 (shrinks a matrix; tentative purpose)
+H8:27f0   FUNC     Cockpit_DrawGunsight       # four lines; drawn when the current view's mount +$A8+view has a laser
+H8:2818   FUNC     Cockpit_DrawVectorMarker   # front view: a projected direction marker (four short lines) when inside the view (tentative: flight-path marker)
+H8:2860   FUNC     Cockpit_DrawMarkerLine     # one line of Cockpit_DrawVectorMarker
+H8:28c4   FUNC     Cockpit_DrawTunnelFrame    # one targeting-tunnel square around the target (tentative)
+H8:28ec   FUNC     Cockpit_DrawSquareClipped  # four DrawLineClipped
+H8:2afa   FUNC     Cockpit_RedrawPanelIfShown # Cockpit_DrawPylons when H4:3d5 bit 3 (panel shown) is set
+H8:2c74   FUNC     Cockpit_DrawEquipmentIcon  # one console icon (DrawBitmapBothBuffers) for Cockpit_DrawPylons
+H8:2c86   FUNC     Cockpit_RemovePanelHotspots  # clears H4:3d5 bit 3, takes the console panel, RemoveHotspot loop
+H8:2caa   FUNC     Cockpit_TakePhotograph     # key d: mining machine (Mod94 slot 7) if available, else with +$9E bit 18 (camera) marks type-3/4 contracts in this system, sound $27, "Photograph taken" ($8633)
+# ---- Hunk 9, Mod2C (console) ----
+H9:50     FUNC     Console_DrawClock          # string $3010 with GameTimeLo at y $A9, both buffers
+H9:172    FUNC     Console_DrawClockAndDate   # Console_DrawClock, then falls into Console_DrawDate
+H9:176    FUNC     Console_DrawDate           # string $300D with GameTimeHi, both buffers (event $0F/3 via Mod2C slot 2)
+H9:18c    FUNC     Console_DrawFlightStatus   # status word by PlayerFlightState: $8613 Manual Control, $8614 Take-Off ($48), $8615 Landed (rough) ($68), $8616 Docked ($54), $8617 Landed ($60), $8618 Autopilot ($04), $8619 Engines Off; then the scanner frame
+H9:20e    FUNC     Console_DrawScannerFrame   # scanner bitmap and its lines into the current buffer (tentative)
+H9:262    FUNC     Console_DrawScannerLines   # two lines for Console_DrawScannerFrame (tentative)
+H9:316    FUNC     Scanner_PlotObject         # ForEachObject callback: object in the player's frame, drawn, not a +$118 bit-5 port -> blip at x $A0+, y $B4 - z/8 inside lines 168-199 (A5Fn_0078)
+# ---- Hunk 9, Mod5C (preferences, time, files) ----
+H9:3344   FUNC     Options_SetHyperspaceTimeRate  # time rate $F880000 / shift $12 (the rate used in hyperspace), then Options_SetTimeRate
+H9:3438   FUNC     Options_SetTimeRate        # sound, then Options_CommitTimeRate (also reactivates Mod24 if a file screen is up)
+H9:3462   FUNC     Options_PauseTime          # rate 0, FrameTicks 0, H4:410e = $FF; redraws the time icons
+H9:3478   FUNC     Options_CommitTimeRate     # H4:39a6/39aa = the chosen rate H4:29d0/29d4; redraws the time icons
+H9:3484   FUNC     Options_RedrawTimeIcons    # DrawBitmapBothBuffers, then Options_Run if a file screen is up
+H9:3594   FUNC     Options_OpenFileScreen     # SetActiveModule, FileScreenMode = 1, takes the console panel, pauses time, palette
+H9:35ec   FUNC     Options_ApplyShapeDetail   # H4:330/332/334 from the ShapeDetail bytes (four levels)
+H9:38de   FUNC     Options_DrawText           # DrawStringId at a fixed position (option lists $9400, $9401)
+H9:3bb8   FUNC     Options_CloseNonvolatile   # nonvolatile.library FreeNVData (-$24), then CloseLibrary (tentative)
+H9:3c0c   FUNC     PackCompactSave            # A4 = buffer: selected globals and per-object fields, zero-run encoded and scrambled; Mod5C slot 5 stores it at H4:418a, length H4:4186 ("Last Saved Position"?)
+H9:3e66   FUNC     UnpackCompactSave          # reverse of PackCompactSave; the object whose +$EC is -1 becomes the player; -1 = bad data
+H9:41de   FUNC     CopyCommanderNameUpper     # CommanderName -> H4:468 in upper case
+H9:43bc   FUNC     Files_DrawFileScreen       # heading, file list, hotspots, icons
+H9:443e   FUNC     Files_BumpLoadCounter      # two ASCII digits at H4:3972/3973, "00"-"99" (tentative)
+H9:446e   FUNC     Files_DrawFileList         # names in columns with a hotspot each (H4:5494 entries at H4:549a)
+H9:44ea   FUNC     Files_AddEntry             # D0, D1, A0 = name (max 22): appends a $1C-byte entry at H4:549a, H4:5494 += 1
+H9:4514   FUNC     ZeroFreeObjectRecords      # event, then zeroes the $11E-byte record of every slot whose flag byte is 0
+H9:4598   FUNC     Files_ListVolumes          # walks the DOS device list and adds "name:" for each volume not in the exclusion list
+H9:45fa   FUNC     Files_IsExcludedDevice     # compares A0 with the list starting "PIPE:"
+H9:4612   FUNC     Files_SetDirectory         # SaveDirectory = A0, then ReadDirectory
+H9:461c   FUNC     Files_ParentDirectory      # cuts SaveDirectory after its last '/' or ':', then ReadDirectory
+H9:464c   FUNC     Files_EnterDirectory       # appends "/name" (or name after ':') to SaveDirectory, then ReadDirectory
+H9:48f8   FUNC     Files_LockSaveDirectory    # DOS Lock (-$54) -> H4:538c
+H9:4912   FUNC     Files_UnlockSaveDirectory  # DOS UnLock (-$5A)
+# ---- Hunk 9, Mod64 (traffic) ----
+H9:5f9c   FUNC     Traffic_NoteFollower       # event-1 callback: a Mod64 hit ship (kind 8), a departure cloud (model $BA, +$74 < 0) to H4:460, or a wanted ship (-5) within range -> follower list A2
+H9:60fe   FUNC     Traffic_PlaceNearPlayer    # Traffic_PlaceRandomly, then adds the player's position (+$2C..+$43, copied to +$14..+$2B)
+H9:6142   FUNC     Traffic_PlaceRandomlyNear  # A1 = A0, D6 = $5000, D7 = $33, Traffic_PlaceRandomly (tentative)
+H9:63ee   FUNC     Traffic_SetBounty          # +$EE = random bounty from the table at H9:640a, +$EC = -5 (wanted)
+H9:6478   FUNC     Traffic_CreateShipD1       # second entry of Traffic_CreateShip that keeps the caller's D1 (CreateShip loads D1 = 8)
+H9:66ba   FUNC     Traffic_PickModelForKind   # random model by kind +$EC from the tables at H9:668e/669b/66a6 (tentative)
+H9:66fa   FUNC     Traffic_TryJumpDestination  # one try: Mod1C slot 7 system -> +$C6; Mod3C attribute > 3; Hyperspace_Service range -> +$CA/+$CE
+H9:677a   FUNC     Traffic_PickParkingStarport  # random starport (of H4:29c2) whose flag bit 4 is set (tentative)
+H9:679c   FUNC     Traffic_SetShipName        # +$76 = random seed, then Mod54 slot 7 (generated name/registration)
+H9:67be   FUNC     Traffic_PlaceRandomly      # random placement/orientation through A5Fn_024C, zero rotation (tentative)
+H9:6a5e   FUNC     Traffic_AnimateUndercarriage  # +$BC countdown; +$74 rises to $FFFF in AI states above $6C (docking), falls to 0 below $29
+H9:6ac8   FUNC     Traffic_ContractTargetKilled  # kind $0C destroyed by the player: the contract whose +$C seed matches +$76 gets +$EE (tentative)
+H9:6be6   FUNC     Traffic_NotifyRemoved      # ForEachObject callback: Mod64 objects jump through the TrafficRemovedCase table at H9:6bfe by +$D3
+H9:728c   FUNC     Traffic_Explode            # spawns an AI-state-$64 object (+$74 = $FFFF), sound by distance, RemoveObject (missile states $44)
+# ---- Renames and globals ----
+H4:3c4    OBJECT   PlayerSpeed                # |+$62,+$66,+$6A| computed in Cockpit_Draw ("Actual:"); drag/heat thresholds
+H4:3c8    OBJECT   PlayerAltitude             # from A5Fn_031E; 200 km take-off/zone limit, 20000 km atmosphere effects (tentative unit metres)
+H4:3d5    OBJECT   CockpitFlags               # bit 0 engines off, 1 undercarriage up, 2 object labels, 3 weapon panel shown, 4 radar-mapper info, 5 stage-sound latch, 6 cloud-analyser info, 7 throttle held
+H4:3d6    OBJECT   CockpitView                # 0 front, 1 rear, 2 top turret, 3 bottom turret, 4 external (strings $8600-$8603, $861A-$861E)
+H4:3d7    OBJECT   StationZoneCountdown       # Cockpit_StationZoneWarning sets 6; Cockpit_Tick counts down; message at 0, Mod84 crime at -8
+H4:3d8    OBJECT   TargetSlot                 # the selected target; "Target Lost" when removed; autopilot destination (+$D4); missiles need it
+H4:3b3    OBJECT   SelectedPylon              # 1-8 (keys $10-$17), 0 none
+H4:3dc    OBJECT   BayNumber                  # byte: assigned bay ('1' + n painted on the bay model); H4:3dd = $FF when not in a bay
+H4:464    OBJECT   SetSpeed                   # the "Set:" speed; throttle keys change it; Cockpit_StopShip clears it (tentative)
+H4:476    OBJECT   HullHeat                   # heat from atmosphere/stars; DamageObject on overflow; Cockpit_PlayerTimers cools it by D1 * $80
+H4:3f8    OBJECT   PassengerCabins      # +1 per Extra Passenger Cabin bought (equipment kind 2); cleared by Cockpit_ResetHold; passenger cabins ($9C38/$98D1 "Cabins")
+H4:39a6   OBJECT   TimeRate             # ticks per frame: $3E2 x1, $26D6 x10, $1845C x100, $F2B98 x1000, $97B3F0 x10000, $F880000 hyperspace, 0 paused; Globals+$3892: added to TicksPending each VBlank; Main sets $3E2 (real time, 49710/50), Mod5C clears it (pause) or loads the time-acceleration rate
+H4:39aa   OBJECT   TimeRateShift              # 0, 3, 7, $A, $C, $12 alongside TimeRate
+H4:49e    OBJECT   ConsolePanelOwner          # module offset that owns the console panel (Console_SetPanel); 0 = none
+H4:4a0    OBJECT   ScannerShown               # $FF when no module owns the panel, so Mod2C draws the scanner
+H10:938   OBJECT   EquipmentTable             # 12-byte records for strings $9873+: +0 price, +4 mass t, +8 kind (0 flag bit in +$9E, 2 cabin, 4 laser, 6 drive, 8 shield, $A missile/mine, $C mining machine), +$A bit or item code
+
+# Hunk 7: system generator (Mod0C), system map (Mod34), portraits (Mod74), starports and markets (Mod44), names (Mod54)
+# ---- Mod0C: star-system generator (bodies, orbits, starports). Prefix SystemGen_.
+H7:324    FUNC     SystemGen_Bodies     # Mod0C slot 7. D2=0: build the $40-byte body list at A0 from seeds D0/D1 (D0=0: fixed list for system D6 from SpecialSystemBodyLists), D3 = extra stars, D7 = tech level, A2 = system name; D2<>0: create objects from the list
+H7:430    FUNC     SystemGen_AddOrbiters  # recursive: walks orbit radii outwards (x~1.4 each step), takes mass from SystemGen_Curve; planet-mass lumps -> SystemGen_AddBody then their own moons, star-mass lumps -> SystemGen_AddBinaryStar or a brown dwarf
+H7:894    FUNC     SystemGen_AddBinaryStar  # a barycentre record (type 0, model $20, name "<system> A,B") then two stars orbiting it; giant masses (>= $FFFFFFEF, or 170M..175M) get no barycentre
+H7:994    FUNC     SystemGen_AddBodyPreset  # entry into SystemGen_AddBody at H7:a80: skips the class lookup and naming (caller sets type/model/name; A3 = class handler offset, 0 = none)
+H7:99c    FUNC     SystemGen_AddBody    # D0 = mass: class from SystemGen_MassClasses -> type +$A, model +$C, base temperature +$20, luminosity +$18; name ("Sol 3", "Sol 3a", "Sol B"); orbit, period, heating by the parents; then jsr SystemGen_ClassHandlers[class]
+H7:da2    FUNC     SystemGen_FinishThinAtmosphere  # class handler for mass 50-199 (and the fall-back of SystemGen_FinishTerrestrial): rocky world with thin atmosphere, or a small terraformed world at tech >= 150 and 273-313 K
+H7:f18    FUNC     SystemGen_WhiteDwarf1In4  # class handler for G stars (mass 175M-350M): 1 in 4 -> SystemGen_MakeWhiteDwarf. Not a function in Ghidra yet; falls into H7:f1e
+H7:f1e    FUNC     SystemGen_WhiteDwarf1In2  # class handler for F and A stars (mass 350M-$FFFFFFEE): 1 in 2 -> SystemGen_MakeWhiteDwarf
+H7:1132   FUNC     SystemGen_NameBody   # sets +$3B bit 7 and writes a generated name to +$22: Mod54 slot 7, D0 = name kind, D1 = seed +4
+H7:12f0   FUNC     SystemGen_Random     # rotate-and-add generator on Globals+$26C/$270 (the system seeds)
+H7:130c   FUNC     SystemGen_Curve      # D0 < $4000: word from SystemGen_CurveTable by D0 >> 6, else $FFFF (an S-shaped 0..$FFFF curve; tentative: cumulative mass by orbit)
+H7:186    OBJECT   SystemGen_ClassTypes  # 23 words by mass class: body type +$A (matches Mod1C strings index $75 + type/2: "Asteroidal body" ... "Blue supergiant star"; tentative)
+H7:1b4    OBJECT   SystemGen_ClassModels  # 23 words by mass class: model +$C (0 = no body)
+H7:1e2    OBJECT   SystemGen_MassClasses  # 23 longs: upper mass bound of each class (1, 5, 12, 50, 200, 1800, ... 17000000 = first star class); the last four are fixed codes $FFFFFFEF.. for giants
+H7:26c    OBJECT   SystemGen_ClassTemperatures  # 23 words by mass class: base temperature +$20 in kelvin (stars 1273, 3273, 4273 ...)
+H7:29a    OBJECT   SystemGen_ClassLuminosity  # 23 longs by mass class: +$18, summed over the parents (by 1/d^2) to heat each body
+H7:2f6    OBJECT   SystemGen_ClassHandlers  # 23 word offsets from H7:c66 (an rts), called by jsr (H7:c66,PC,A3.w) at H7:c5c in SystemGen_AddBody
+H7:fd2    OBJECT   SystemGen_StarportModels  # 4 groups x 12 words (byte offset D3 = 0, $18, $30, $48): models $5A-$6C
+H7:1032   OBJECT   SystemGen_StarportSites  # 16 word pairs -> +$1E, +$12 of each surface starport, by starport number (tentative: position angles)
+H7:1152   OBJECT   SpecialSystemBodyLists  # {system ID, offset from H7:1152} pairs, zero-terminated (Sol at H7:1524, ...); an unknown special system gets Riedquat's list at H7:3612
+H7:1324   OBJECT   SystemGen_CurveTable  # 256 words, rising 0 -> $FFFC
+H7:1924   OBJECT   SystemGen_SurfaceStarportTemplate  # a record of Sol's list (Apollonius City: type $46, model $6C)
+H7:15a4   OBJECT   SystemGen_TradingPostTemplate  # Sol's Daedalus (type $40, model $54)
+H7:1964   OBJECT   SystemGen_OrbitalStationTemplate  # Sol's Galileo (type $42, model $56)
+H7:1824   OBJECT   SystemGen_OrbitalCityTemplate  # Sol's Abraham Lincoln (type $44, model $58)
+# ---- Mod34: system map (orrery) with time controls and autopilot target. Prefix SystemMap_.
+H7:502a   FUNC     SystemMap_Enter      # SetActiveModule($28), zoom reset ($7FFF0033), time point = GameTime, mouse to (256,256), hotspots
+H7:50a2   FUNC     SystemMap_DrawIcons  # keeps the focus object valid, draws the icon bitmaps H7:5854 (and H7:5af8 when showing the current system) (tentative)
+H7:50e0   FUNC     SystemMap_BuildSelectedSystem  # Mod34Fn_07 path: clear Mod34's object area, Galaxy_SystemAt(0) for the map's selected system, then SystemGen_Bodies D2=0 and D2=1
+H7:5120   FUNC     SystemMap_CopyCurrentSystem  # hotkey path: copy the main object area into Mod34's area, ForEachObject(SystemMap_FreezeObject)
+H7:5148   FUNC     SystemMap_FreezeObject  # ForEachObject callback on the copy: player and traffic ships handed to Mod34 (controller 5), bodies kept, everything else freed
+H7:531e   FUNC     SystemMap_PickStarportInList  # ForEachObject callback: starports (+$118 bit 4) listed 8 px apart; the row under the mouse becomes the target (Globals+$2C4)
+H7:5534   FUNC     SystemMap_DrawObject  # DrawAllObjects callback: orbiting bodies get an orbit ring (model $B2), ships a marker (model $B4, colour by size from H7:5620), others model $B6
+H7:5692   FUNC     SystemMap_DrawStarportName  # ForEachOnScreenObject callback: a starport's name in the "Starport selection:" list
+H7:56b6   FUNC     SystemMap_DrawLabel  # ForEachOnScreenObject callback: name at the object's screen position (flashing when it is the target; hidden when within 10 px of its parent)
+H7:571c   FUNC     SystemMap_ClickObject  # ForEachOnScreenObject callback: object within 9 px of the mouse becomes the focus, or in target mode the autopilot target (sound; PlayerFlightState 4 -> player AI $20 towards it)
+H7:5796   FUNC     SystemMap_FocusZoomLimit  # focus object's model record +$A + +$C + 10: the closest zoom allowed (tentative)
+H7:57c4   FUNC     SystemMap_DrawString  # Mod34 string D0 into TextBuffer, DrawTextMode
+# ---- Mod74
+H7:9e06   FUNC     Portrait_DrawPart    # A0 = offset into the parts table A1: x, y words, then DrawBitmap
+# ---- Mod44: starports, markets, bulletin board
+H7:19006  FUNC     Starport_AssignBay   # Starport_Service D1=1: find or allocate object D0's bay in the list at +$A6; for orbital stations (+$118 bit 6) D0-D2 = approach vector
+H7:19152  FUNC     Starport_TakeClearance  # traffic control free (+$9F 0/1) or already D0's: +$9F = $FF, +$A0 = D0, timer +$AE = 3600; else D1 = 0
+H7:191e0  FUNC     Starport_TellPlayer  # if D0 is the player: Comms_ShowMessage(D1) with the bay number and starport name; docking music on "Clearance granted" ($98A3)
+H7:193ae  FUNC     Starport_RegisterObject  # ForEachObject callback: object with +$118 bit 4 -> next Starports entry (+$7C = slot), StarportCount up to 18
+H7:193d4  FUNC     Starport_FindAll     # StarportCount = 0, ForEachObject(Starport_RegisterObject)
+H7:19538  FUNC     Missions_AddRandom   # one random military mission advert through the AdvertCase table (assassinate, photograph, destroy, deliver)
+H7:19586  FUNC     Missions_PickSystem  # target system near the jurisdiction's base (Missions_BaseSystems) via Galaxy_SystemAt D0=1; D0 = its population class (SystemAttributes D0=1)
+H7:19784  FUNC     Starport_DailyUpdate  # event $0F (new day): ages the mission list, prices/stock drift (3/4 old + 1/4 new), bulletin entries replaced, ships for sale added/removed
+H7:1992a  FUNC     Starport_PickShipModel  # D5 = kind (0 small craft, 1 large ships, offset by 2 x jurisdiction; 9 shuttles, 10 police Viper, 12 big traders ...) -> D1 = model from ShipModelLists; also Starport_Service D1=8 for traffic
+H7:19c84  FUNC     Bulletin_AddRandom   # one random bulletin entry for the starport through the BulletinCase table (crew, jobs, recruitment, goods wanted, donations ...)
+H7:1a07a  FUNC     Market_ListNextGood  # for the price-list string (Mod44 $1F): skip illegal goods (market byte bit 7), append the next name, a column code and its price
+H7:1957a  OBJECT   Missions_BaseSystems  # 3 system IDs by jurisdiction (0 and 1: $A925C604, 2: $A905C680)
+H7:1997c  OBJECT   ShipModelLists       # 13 x {count, offset from H7:1997c} -> word lists of model numbers
+# ---- Mod54: name generator. Prefix Names_.
+H7:1a2fe  FUNC     Names_Generate       # Mod54 slot 7, D0 = kind, D1 = seed, A0 = output: 1-5 people, 6 towns, 7 stations, 8 terraformed worlds, 9 colonies, $A mining worlds, $B ships, $C-$D firms, $E police, $F "AB-123", $10 "+ 123A", else "AB * 1"
+H7:1a336  FUNC     Names_Surname        # a surname, sometimes built from a first name plus "son"/"s"
+H7:1a3ea  FUNC     Names_GetString      # D0 = index into Mod54_StringTable, ExpandStringFromTable
+H7:1a40c  FUNC     Names_RandomLetter   # A..Z
+H7:1a41a  FUNC     Names_RandomDigit    # 0..9
+
+# Hunk 5: renderer helpers, planets
+# ---- Hunk 5, H5:21000-H5:27FFF: 3D renderer, render tree, string expansion tail ----
+# Read from a capstone 68020 disassembly of Binary/Frontier (Ghidra not modified). "frame" = the render
+# frame built by link A6,-$DC (see REPORT section 3). The vertex cache entry is 32 bytes (REPORT section 2).
+#
+# -- 31 FUN_ targets --
+H5:21022  FUNC     ProjectCylinderEnd       # ShapeOp_10 helper: D0-D2 = end centre (view), D3-D5 = axis normal, D6 = radius: u = radius * unit(axis x centre), v = axis x u * 4/3 (Bezier half-ellipse factor, muls #$AAAA), then the shared tail at H5:20EEC projects centre +/- u, +/- v as the end ellipse's control points (tentative)
+H5:2179c  FUNC     DrawGlowSpanShape        # inner loop of RenderNode_SmallGlow: A5 = span shape (half-width bytes per row, 0 = skip, negative = end), D0/D3 = centre, A0 = pen routine table; draws each row clipped to 320x168 through ColourPenTable
+H5:21e72  FUNC     GetObjectAbsolutePositionD6 # second entry of GetObjectAbsolutePosition with D6 = FrameCounter already loaded; recurses up the parent chain (+$44)
+H5:21ed2  FUNC     GetObjectRelativePositionA4 # A0 = A4, then GetObjectRelativePosition; DrawObject's first call (object minus camera A3)
+H5:2241e  FUNC     SetModelEyeAndLight      # frame: normalises the view position (-$10), exponent -> -$2C (aligned with -$D0), eye = -(M^T * pos) -> -$32..-$2E, light -$C6 through the same matrix -> -$2A..-$26 (model-space eye and light for culling and shading)
+H5:2251e  FUNC     IsModelOffScreen         # D3 = model +$0E (bounding radius) << frame -$D0, then IsSphereOffScreen on the frame view position -$10; Z set (D0 = 0) = visible
+H5:22530  FUNC     IsSphereOffScreen        # D0-D2 = view position, D3 = radius: non-zero if behind (z + r < 0) or outside the view pyramid (|x| - r > z + r, 2(|y| - r) > z + r); used by ShapeOp_0E for sub-models
+H5:2255a  FUNC     ClearModelVertexCache    # D0 = model header +$04 (vertex cache bytes): clears the state word +$12 of every 32-byte cache entry from A4 (ShapeOp_0A per glyph)
+H5:22568  FUNC     ClearVertexCache         # D0 = vertex cache bytes: clears the +$12 state word of the 5 entries below A4 (negative vertex numbers) and of every entry from A4 (RenderModelA0)
+H5:225fa  FUNC     GetVertexViewPosition    # D0 = vertex number: entry = A4 + 32n; computes it if not done (H5:226C2), else view position = rotated offset (+$14) + frame -$10 -> entry +$04 (no projection); used to sort sequences/subtrees by a vertex's depth (tentative)
+H5:226c2  FUNC     TransformVertex          # vertex cache miss without projection (D2 = -1; ProjectVertex enters at H5:226C4 with D2 = 1): reads the 4-byte vertex record at frame -$D8, types 0-2 plain (x,y,z bytes through the working matrix -$24, mirror = x negated), types 3+ computed from other vertices (recursive); negative numbers -> parent vertex pointers at frame -$48.. (H5:22622)
+H5:23d8c  FUNC     ClipLineEndToNearPlane   # Shape_Line: A0/A1 = end points; both nearer than z = $100 -> drops the line (pops the caller); else moves the near end to the plane by bisection (H5:20C50), projects it (H5:20AEE) and drops the line if that point is off screen
+H5:241d0  FUNC     ClipCodeX                # D6 = screen x: ORs a clip code into D7: bit 1 x < 0, bit 2 inside 0..319, bit 3 x >= 320, bit 4 behind the camera ($8002)
+H5:241ec  FUNC     ClipCodeY                # same for screen y in D6 (0..167); shares the tails of ClipCodeX
+H5:246fa  FUNC     PolyEdgeToVertex         # ShapeOp_05 edge to the vertex in A0 (PolyEdgeCase_03 falls in): appends PolyEdgeNext ($46) from the previous point, clipping at z = $100 by bisection (H5:20C50); state in frame -$A2/-$A6/-$A8/-$B0; PolyEdgeCase_00/05 call it with the first vertex (-$AC) to close the outline
+H5:24d54  FUNC     EmitBezierPolyEdges      # ShapeOp_10 helper: steps forward differences (in the caller's BezierSetup frame) and appends one PolyEdgeNext ($46) node per step, count at (30,SP) down to A5 (tentative)
+H5:252ca  FUNC     SubModelSetAxes          # ShapeOp_0A/0E: child frame matrix = parent's (A3) rows permuted by command bits 8-10 (table H5:25352, as ShapeOp_1C) and negated by bits 11-13, parity -> -$9C; loads the shade table H4:354 -> -$68; bit 14 -> the optional rotation code at H5:25278
+H5:264de  FUNC     Planet_EmitFillColours   # ShapeOp_1F: appends the pens for a complex-polygon fill node, colour words (A3)+D1 .. D2 through the dynamic colour cache (H5:14624, as AllocDynamicColour); dithered pair via H5:15624 when $D2(A3) is set
+H5:2654a  FUNC     Planet_BeginOutline      # ShapeOp_1F: inserts the planet's node with its depth key taken at z >= $2625A00 (so a planet sorts behind ordinary objects), writes CPolyBegin ($9C) and falls into Planet_AddCurveEdge
+H5:265d2  FUNC     Planet_AddCurveEdge      # D0-D7 = four centred view points: converts to screen (+$A0, $54 - y) and appends a CPolyCurve ($B6) edge with colour word 0
+H5:26930  FUNC     Planet_SetSkyColour      # ShapeOp_1F: shade level = light direction (-$C6) . planet direction ($7A(A3)) -> shade table entry -> $CC(A3); when the camera is inside the atmosphere ($CE(A3) >= 5) and the level is negative, background colour H4:3F14 = atmosphere colour $D0(A3) + shade, H4:336 = -1 (tentative)
+H5:26992  FUNC     Planet_ProjectSurfacePoint # ShapeOp_1F: D0-D2 = direction: scaled to the circle radius $80(A3), offset $84(A3), added to the centre $7A(A3), projected; D3 = code: on the far side of the limb, behind, off screen (bit 6 plus edge bits)
+H5:26b84  FUNC     Planet_TraceCap          # ShapeOp_1F negative feature: circular cap (D0-D2 centre direction, D3/D4 = sin/cos of its angular radius, A2 = colour offset from D7 bits 2-4); visibility pre-test when large, then Planet_TraceCircle
+H5:26be2  FUNC     Planet_TraceCircle       # ShapeOp_1F: circle on the sphere about direction D0-D2 at offset D4, radius D3: two perpendicular vectors ($8A/$8E), four quarter arcs (Planet_OutlineStart, Planet_OutlineTo x3), Planet_CloseOutline; also used for the terminator (axis = light direction, D4 = 0) and the atmosphere bands
+H5:26c94  FUNC     Planet_CloseOutline      # ShapeOp_1F: joins the last point to the first ($A0..$AA(A3)) and, from the limb/screen-edge crossings ($B2/$B8, $BC), decides whether the area toggles the fill colour ($D4(A3) eor A2) (H5:26F50/26F54)
+H5:26ce6  FUNC     Planet_OutlineTo         # ShapeOp_1F: Planet_ProjectSurfacePoint, then Planet_OutlineSegment from the previous point
+H5:26cea  FUNC     Planet_OutlineSegment    # ShapeOp_1F: one outline segment on the sphere: subdivides recursively (budget $AC(A3) = H4:332 + $10) where it crosses the limb or is long, appends CPolyEdge ($A6) nodes, and CPolyToggle ($C6) rows where it leaves the screen
+H5:26f5c  FUNC     Planet_OutlineStart      # ShapeOp_1F: resets the crossing trackers ($B0/$B6 = -$28, $B2/$B8 = 0), projects the first point and stores it as first ($A0) and previous ($94) point
+H5:275b4  FUNC     FormatNumber1dp          # D0 -> decimal text with one decimal place: FormatNumber's second entry (H5:2BF46, D1 = 1), then '.' inserted before the last digit
+H5:275d0  FUNC     FormatNumber2dp          # same with two decimal places (D1 = 2); GenStringCase_0C at H5:275EC is the three-place version
+H5:276c4  FUNC     WrapStringToWidth        # tail of GetStringWrapped: A0 = string, D7 = width in pixels: glyph widths from H5:276F4, replaces the last space before the limit with $0D; GenStringCase_22 calls it with D7 = 40
+#
+# -- generic A5Fn_ names in this range (same evidence standard) --
+H5:21150  FUNC     RotateAxisPair           # A5Fn_02A6: D7 = angle (SineTable): rotates the matrix columns at A0 and A1 (words at +0/+6/+$C) by it: a' = a cos + b sin, b' = b cos - a sin
+H5:21c2a  FUNC     UpdateObjectFrameMatrix  # A5Fn_0072: A0 = object: unless stamped this frame (+$5C = FrameCounter), +$46..+$57 = its matrix (+0) composed with the parent's (+$44) matrix; DrawObject uses it when +$45 (rotating parent frame) is set
+H5:21e6c  FUNC     GetObjectAbsolutePosition # A5Fn_006C: A0 = object -> D0-D5 = 64-bit position (D0-D2 low, D3-D5 high) summed up the parent chain, rotated by the parent's matrix when +$45 is set (H5:21D54); cached at +$14..+$2B, stamp +$13
+H5:21ed4  FUNC     GetObjectRelativePosition # A5Fn_0066: D0-D5 = 64-bit position of object A0 minus object A3: direct subtraction when they share a parent, negated A3 position when A0 is A3's parent, else absolute positions
+H5:222fa  FUNC     DrawAuxModel             # A5Fn_0060: as DrawModelInViewSpace, model +$5A from AuxModelTable (H5:116A0); callers: GenerateSector (SpecialSectorModels), Mod1C, A5Fn_035A
+H5:22306  FUNC     DrawModelInViewSpace     # A5Fn_0054: A6 = record with a view-space matrix at +0 (9 words) and view position at +$14/+$18/+$1C (longs), model +$5A: builds the render frame, culls (IsModelOffScreen), RenderModel; tunnel, intro, starport, jump
+H5:2238e  FUNC     DrawAuxModelVertexList   # A5Fn_005A: A6 = record, A2 = its own vertex list, D0 = record +$7A * 64 cache bytes: AuxModelTable model through RenderModelA0. Only caller GenerateSector (A2 = sector +$FA): the galactic-map star plot
+H5:116a0  OBJECT   AuxModelTable            # 14 long offsets from the table start: models drawn by DrawAuxModel / DrawAuxModelVertexList; entry 2 (+$5A = 4) is the sector star plot (ShapeOp_1E $801E)
+#
+# -- globals read by the renderer (sure) --
+H4:332    OBJECT   DetailShift              # -4/-2/0/2 from ShapeDetail (set at H9:35EC); planet subdivision budget (+$10) and band choice in ShapeOp_1F, also ShapeOp_0B
+H4:334    OBJECT   AtmosphereBandLimit      # $4200/$4100/$4030/0 from ShapeDetail; ShapeOp_1F draws an atmosphere band only when its word exceeds this (tentative)
+H4:340    OBJECT   LightDirectionView   # 3 words: light direction H4:34C through the camera matrix; copied to frame -$C6 by DrawObject; Globals+$22C: LightDirection in the drawn object's frame (SetupObjectLighting); modules write it for their own views
+H4:346    OBJECT   LightDirectionViewLocal  # 3 words: the same through the camera's composed matrix (+$46); DrawObject uses it when the camera's parent frame rotates (+$45)
+H4:34c    OBJECT   LightDirection           # 3 words: light direction in the world frame (input to H5:2D6E0)
+#
+# ---- comment corrections for existing labels (names unchanged) ----
+
+# Hunk 5: engine helpers and globals
+H5:15624  FUNC     AllocDynamicColourD6  # AllocDynamicColour (H6:8d6) duplicated for the renderer: D6 = 12-bit colour in and slot out, A5 scratch; same cache at H5:14624 and list at H4:c (instruction-for-instruction copy)
+H5:158d8  FUNC     MeasureColourBox      # BuildFramePalette's median cut: A4 = box {first, count, ...}: per-channel min/max of its colours at A1, then total and per-channel extents at +$10..+$16 (BuildFramePalette splits the box with the largest extent)
+H5:1c640  FUNC     Pen15Span             # colour-15 pen (table H5:1c820 = ColourPenTable[15]), widths 2-17: ORs a D5-pixel run at x = D4 into all four planes at A3 (one word, or a long across a word boundary); width 0-1 is H5:1c620, 18+ is H5:1c686
+H5:1cd68  FUNC     PlotGlyphColour0      # GlyphPenTable entry 0: clears a font glyph (A2 = font, D0 = char-$20, 10 bytes each) at x = D1, row A3 in all four planes; DrawText calls it at (x+1, y+1) for the drop shadow
+H5:1d8ea  FUNC     QueueBlitterClear     # sets BlitterBusy and queues a 4-plane blitter fill of DrawBufferPtr (dest, modulo 0, 4 planes, start flag); the caller sets BLTSIZE and the fill bits first (StartClearView, ClearView); VBlankServer starts the blit
+H5:1d984  FUNC     PlotGlyph             # jmp ([A6]): calls the current glyph plot routine stored at Globals+0 (set from GlyphPenTable by colour)
+H5:1d9c0  FUNC     DrawTextPlain         # shared body of DrawTextMode / DrawTextDefault / DrawTextAtA0: draws A0 at D1, D2 (y < 192) through PlotGlyph, no shadow; codes $FE x, $FF x y, $0D newline (+10 rows, back to Globals+4), $01 n colour
+H5:1e466  FUNC     DrawLineSpansPen      # DrawLineSpans after its pen lookup: A0 = pen table, A1 = PixelMaskTable already set; DrawCurve draws its first segment through it
+H5:1e5c6  FUNC     DrawLineSpansDelta    # continues a line from the current position (A6 = row address, D4 = x) by D2 = dx, D3 = dy through the pen table in A0; DrawCurve's per-step segment, no row recompute
+H5:1ee30  FUNC     DrawBitmapPlaneShifted  # DrawBitmap, x not word-aligned, image one word wide: one plane of D3+1 rows shifted by D7 with mask D6 at A1; the fourth plane falls into it
+H5:1ee6a  FUNC     DrawBitmapPlaneShiftedWide  # as DrawBitmapPlaneShifted for an image D5+1 words wide
+H5:1f498  FUNC     DrawScannerStalkBelow # A5Fn_0078's negative-height case: a 2-pixel column of D2 rows down from (D0, D1), clipped at row 198, drawn only where plane 3 is clear (behind colours 8-15) through pen entry +$504; A5Fn_0078 is called per object by Mod2C's FUN_01900316, which places it in the console rows 169-198 (scanner contact, tentative)
+H5:1f4da  FUNC     DrawScannerStalkRows  # DrawScannerStalkBelow's row loop: D7 = pixel mask, A6 = row address, D2 = rows (second entry; also reached with D7 = 1 for the pixel left of a word-aligned x)
+H5:1f64c  FUNC     ScaleVectorToLengthSq # ScaleVectorToLength's tail with D0 = the squared length already computed: Newton square root, then (D3, D4, D5) / length * D6, a vector of length D6; FUN_015284c8 calls it directly
+H5:20aee  FUNC     ClipLineEndpoint      # moves (D0, D1) along the line towards (D2, D3) by bisection (8.8 fixed point) until x is in 0..319, then y in 0..167; DrawLineClipped, DrawCurve
+H5:20bf8  FUNC     ClipEdgeEndpointY     # the y half of ClipLineEndpoint with the limit 0..168 (bisects only when y >= 169): AddPolygonEdge, AddComplexEdge
+H5:20c50  FUNC     ClipToNearPlaneAndProject  # bisects from (D0, D1, D2) towards (D3, D4, D5) until z reaches $100, halves x/y into +-$1F00, returns screen x = D0 + 160, y = 84 - D1 (polygon and quad clipping)
+H5:20e58  FUNC     ProjectCircleBeziers  # PolyEdgeCase_06: a circle of radius D6 at (D0, D1, D2) facing (D3, D4, D5): two in-plane axes (a default pair when the normal is end-on, x^2+y^2 < 40000), 4/3-scaled control offsets, six projected Bezier control points stored in the caller's frame (two half-circle curves); D0 = 0 if a point is behind the camera (tentative on the curve layout)
+H5:20ee6  FUNC     ProjectCircleBeziersFromAxes  # entry inside ProjectCircleBeziers where the default-axis path (H5:21004) rejoins: axes on the stack, projects the six points
+H5:20fb4  FUNC     ProjectPointClamped   # (D0, D1, D2) -> screen x/y: divides by z >> 8, clamps to +-$1F00 (cmp2 against H5:1f5a2), x + 160, 84 - y; z <= 0 pops the return address so the caller returns D0 = 0
+H5:284c8  FUNC     CollideObjects        # A5Fn_031E per pair: A0 = mover, A1 = other, D0-D5 = 64-bit A0 - A1: bounding spheres (+$110, +$10A/+$10E); A1 +$118 bit 7 = test its model hull (FUN_015289de); against the frame parent lands (slow, +$74 = -1: matrix aligned to the surface, flag $40) or crashes (pushed out, velocity +$62..+$6A cleared, DamageObject); against another object exchanges velocity; flags into Globals+$3E2E/$3E2F
+H5:289de  FUNC     CollideWithModelHull  # point (D0-D2, relative to A1) and radius D7 against A1's model collision program at model +$1A: byte-coded convex hulls of plane indices (normals at model +$06, vertices at +$02), conditional on object variables (+$72 words), sub-models via FUN_01528be8; D0 = -1 hit (D1 = hull flags), 0 or 1 clear
+H5:28be8  FUNC     CollideSubModelHull   # CollideWithModelHull's sub-model entry: model D6, test point moved by vertex D5 and axes permuted/negated by code D3 (table H5:2538a, as ShapeOp_1C), then continues in that model's program
+H5:28cae  FUNC     HullFaceDistance      # D0 = face index into the hull's normal list (odd = mirrored): distance from the test point to the face plane beyond the radius D7 in D4, 0 (Z set) when within it
+H5:28d52  FUNC     SwapMatrixAxesYZ      # A0 = 3x3 word matrix: exchanges columns 1 and 2 and negates column 0; CollideObjects applies it before and after A5Fn_0306 so the orthonormalisation keeps another axis
+H5:28d8a  FUNC     TransposeMatrix       # A0 = 3x3 word matrix, transposed in place (movem, three exg)
+H5:28d9a  FUNC     EnterParentRotatingFrame  # A5Fn_031E when the object comes inside its parent's inner radius (+$10A vs +$110): position, matrix and velocity (+$62..+$6A) re-expressed in the parent A1's frame; sets +$45 = $FF, +$5C = 0 (rotating-frame reading tentative)
+H5:29054  FUNC     LeaveParentRotatingFrame  # the inverse of EnterParentRotatingFrame when the object leaves that radius: back through the parent's matrix (A5Fn_0072), +$45 = 0
+H5:291fa  FUNC     PermuteNormalAxes     # RayWalkHull: D3-D5 permuted and negated by the sub-model axis code in A2's low byte (table H5:2538a, bits 3-5 negate)
+H5:29240  FUNC     RaySpanCutHollow      # ray span list (A4+$1C next free, 12-byte nodes {t, next, kind, normal} from A4+$1E): marks [D0, D1] as kind 8, cut out of the solid spans; used for bit-6 (inverted) hulls (tentative)
+H5:293ba  FUNC     RaySpanStopAt         # ray span list: from t = D0 on the list ends in a kind-$0D node (hulls with bits 6 and 7, tentative)
+H5:29430  FUNC     RaySpanAddSolid       # ray span list: inserts [D0, D1], the stretch of the ray inside a convex hull, as solid (kind 7), merging overlapping spans; normal D3-D5
+H5:29508  FUNC     RayToParentFrame      # A5Fn_0342: ray direction Globals+$3E88 and 64-bit start +$3E8E (in the rotating frame) times the parent matrix (Globals+$3EB0) into +$3E6A / +$3E70
+H5:29646  FUNC     RayToRotatingFrame    # the inverse (transposed matrix): +$3E6A / +$3E70 into +$3E88 / +$3E8E
+H5:2979c  FUNC     ObjectMatrixTimesPosition  # A1's 64-bit position (+$2C..+$40) times A1's 3x3 matrix (rows at +0), scaled through words, as a 64-bit vector in D0-D5; A5Fn_0342 for objects with +$45 set
+H5:29d48  FUNC     RayHitSphereNormal    # D0-D2 = ray direction: direction * hit distance (Globals+$3F10) + half the start offset (+$3EFC), normalised (A5Fn_030C): the normal of a spherical target at the hit point (tentative)
+H5:29fe0  FUNC     RayTestObject         # A5Fn_0342 per object: A3 = ray direction, D0-D5 = start relative to A1: bounding sphere (+$10A plus the best distance so far) and perpendicular distance, then a sphere hit (Globals+$3EC6 bit 0) or the model's collision program (RayWalkHull); keeps the nearest hit (distance +$3EB8, object +$3EB4, normal +$3F14)
+H5:2a2ac  FUNC     RayWalkHull           # recursive walk of a model collision program for a ray (A4 frame: origin +0, direction +6; A5 = program): clips each hull (RayClipConvexHull / ...Inverted), records spans (RaySpanAddSolid, RaySpanCutHollow, RaySpanStopAt), recurses into sub-models
+H5:2a4ee  FUNC     RayClipConvexHull     # Cyrus-Beck over the plane indices that follow in the program (until 0): A1 = entry t (its normal kept at Globals+$3F56), A0 = exit t, A0 = $8000 when the ray misses
+H5:2a52e  FUNC     RayClipConvexHullInverted  # RayClipConvexHull with each plane's sense reversed (bit-6 hulls)
+H5:2a566  FUNC     RayPlaneIntersect     # D0 = face index: t = (vertex - origin) . normal / (direction . normal) in D0, D4 = the denominator, D1-D3 = the normal; +-$7FFF when parallel or on overflow
+H5:2b250  FUNC     CreateIoRequest       # amiga.lib CreateExtIO: A0 = reply port, D0 = size ($30): AllocMem, mn_ReplyPort, mn_Length, NT_MESSAGE; OpenInputDevice
+H5:2b28c  FUNC     DeleteIoRequest       # amiga.lib DeleteExtIO: poisons the request and FreeMem; CloseInputDevice
+H5:2b2b8  FUNC     CreatePort            # amiga.lib CreatePort: AllocSignal, AllocMem($22), FindTask(0), AddPort or NewList; OpenInputDevice
+H5:2b33c  FUNC     DeletePort            # amiga.lib DeletePort (RemPort, FreeSignal, FreeMem); CloseInputDevice
+H5:2b3b4  FUNC     UpdatePointer         # D0/D1 = movement, D2 = buttons (bit 0 right, bit 1 left), D3 = port: right button held: movement adds to MouseX/MouseY (steering) and the pointer sprite is hidden; otherwise moves the pointer (PointerX/Y, 0..319 x 0..193), writes the sprite control words (H1:dc), and a left click stores its position at Globals+$250 and posts the key of the Hotspot under it (KeyCode, KeyPending = $FF)
+H5:2b4de  FUNC     UpdateStickFromKeys   # VBlankServer: decays the stick axes (Globals+$38AC/$38AE) by 300 towards 0, then the raw keys '.' ',' A Z push them +-700 (saturating at +-$7FFF) and space sets the fire bit (+$38B0), from KeyDownTable
+H5:2b5f2  FUNC     PollJoyPort           # VBlankServer, D0 = port: lowlevel ReadJoyPort; mouse -> UpdatePointer with the deltas; joystick -> stick axes +-700 per frame and fire; CD32 pad -> the D-pad moves the pointer with acceleration (Globals+$38A6), buttons map to keys ($2B, $2D, $E0-$E3 by PostKey) or to steering/click
+H5:2bf36  FUNC     FormatNumberForDraw   # A0 = Globals+$3DB8 with x/2 (D1) and y (D2) bytes stored before it, the record DrawTextAtA0 reads; falls into FormatNumber
+H5:2bf46  FUNC     FormatNumberPadded    # FormatNumber's second entry, D1 kept: at least D1+1 digits (D1 = 1..3, leading zeros); FUN_015275b4, FUN_015275d0, GenStringCase_0C
+H5:2c0c2  FUNC     FormatHex32           # D0 -> eight hex digits at A0, zero-terminated (digits above 9 become $8D.., not 'A'); GenStringCase_15, Unref_H5_2C0A8
+H5:2c184  FUNC     InputTextRedraw       # InputText: DrawTextModeBoth with D3, D4, A0, A1 preserved
+H5:2c1a4  FUNC     ParseDigits           # ParseNumber's loop: accumulates the decimal digits at A0 into D0 (not cleared) until a non-digit
+H5:2c1cc  FUNC     NormalizeVector16     # (D3, D4, D5), with the same vector in D0-D2: divided by VectorLength16 into a 1.15 unit vector; A5Fn_030C (H5:2c1c6) copies D0-D2 to D3-D5 and falls into it
+H5:2c2e8  FUNC     RotationStepForAngle  # A5Fn_02AC: D1 = angle (65536 = full turn) -> D0 = k (2..9) and D1 = the angle of a 2^-k radian step, the largest not above it ($9FB, $511 ... $29; else 9 and $14); the matrix is then turned by shift-and-add
+H5:2ca30  FUNC     Vector64ToWords       # D0-D5 = 64-bit vector -> words D0-D2 below $4000 with the shift in D7, then exg A3/A0; the tail of A5Fn_0312 and TargetVectorWords
+H5:2cabc  FUNC     TargetVectorWords     # A5Fn_02D6/02DC (AI steering): A1 = target, A0 = ship: target position relative to the ship plus the ship's +$D6 offset (TargetOffsetPosition) as words D0-D2 and shift D7; turned by the parent's matrix when only the ship is in its parent's rotating frame
+H5:2cb38  FUNC     TargetOffsetPosition  # 64-bit position of A0 relative to A3 (A5Fn_0066) plus A3's word vector at +$D6/+$D8/+$DA x 1024 (the AI's aim or formation offset, tentative)
+H5:2cb7c  FUNC     RelativeVelocity      # velocity of A1 relative to A0 (ObjectVelocity minus A0's +$62..+$6A), or minus A0's alone when A1 is A0's frame parent or in another frame
+H5:2cbaa  FUNC     ObjectVelocity        # D0-D2 = velocity of A1: +$62..+$6A; for a body controlled by module 1 (Mod14, orbits) the displacement of a copy advanced $82C00 ticks by Mod14 slot 5, / 1024; zero when +$118 bit 5 is set
+H5:2d054  FUNC     MatrixTMulVectorExt   # (D3, D4, D5) times the transpose of the 3x3 word matrix at A0 -> D0-D2 sign-extended to longs, A0 kept (A5Fn_02D6)
+H5:2d4f2  FUNC     MoveToParentsFrame    # A5Fn_0300: A0 leaves the frame of its parent A1 for A1's parent: +$44, position and velocity gain A1's (ObjectVelocity), then event $0B; the entry at H5:2d534 does the reverse into the child frame D0
+H5:2d534  LABEL    EnterChildFrame       # second entry of MoveToParentsFrame: D0 = new parent slot: +$44 = D0, position and velocity minus that object's, event $0B
+H5:2d6e0  FUNC     SetupObjectLighting   # DrawAllObjects / A5Fn_025E per frame: Globals+$387E = A4, refreshes the light (FindLightSource), puts LightDirection into the object A3's frame (Globals+$22C, and +$232 through the +$46 matrix when +$45 is set); D0 = GameTimeLo >> 10
+H5:2d7ce  FUNC     FindLightSource       # walks A3's frame parents (+$44) to the first with +$118 bit 3 (a star; slot 0 = $72 fallback): unit vector from the object to it in LightDirection (Globals+$238), four colour longs from StarLightColours by its +$118 & 7 into Globals+$240
+H5:2da70  FUNC     DrawWeaponFire        # A5Fn_025E for an object with +$11D bit 1: copy placed at a gun mount from its ShipData (+$20 front, +$24 rear with the axes negated, +$28/+$2C turret turned by Globals+$372/$374), weapon type from +$A8..+$AB into +$7A, drawn as model $BE; +$11D bits 2-4 pick the mount (tentative)
+H5:2dc82  FUNC     UpdateObjectDecisions # UpdateModules, per whole second: every slot with flag $02 calls its controller module's slot 6 (the AI decision step) with D1 = seconds; clears bit 1 of Globals+$28EC
+H5:2e43e  FUNC     BreakRandomEquipment  # A1 = ship: random set bit (RandomRange, up to 22 tries) of the equipment flags at +$9E moved to +$A2 (broken); D1 = its name from EquipmentNameIds, Z set when nothing is fitted; DamageObject and the servicing-failure timer (A5Fn_01FE: strings $98B5/$98B6)
+H5:141a6  OBJECT   FontGlyphs            # 10 bytes per character from $20: 9 pixel rows and the width; DrawText, DrawTextPlain
+H5:1d940  OBJECT   GlyphPenTable         # 16 longs: glyph plot routine per colour (0 = PlotGlyphColour0 ... 15 = H5:1d830, DrawTextDefault's)
+H5:2d8ae  OBJECT   StarLightColours      # 16 bytes (four longs of 12-bit colours) per star type (+$118 & 7); FindLightSource (movem quirk: shown at H5:2d8ac)
+H5:2e46c  OBJECT   EquipmentNameIds      # 18 words: name string ID ($9878-$9899) per bit of the equipment flags at object +$9E
+H4:118    OBJECT   TextLineStartX        # Globals+4: x of the current text line, set by DrawText/DrawTextPlain and reloaded after $0D (Globals+0 itself holds the glyph routine pointer)
+H4:39ae   OBJECT   MouseY                # Globals+$389A: steering accumulator, with MouseX
+H4:39b0   OBJECT   MouseButtons          # Globals+$389C: two bytes (ports 0 and 1), buttons while steering, cleared in pointer mode; GetMouse ORs them
+H4:39b2   OBJECT   PointerX              # Globals+$389E: pointer sprite x, 0..319 (UpdatePointer); Mod in H7 reads it
+H4:39b4   OBJECT   PointerY              # 0..193
+H4:39c0   OBJECT   StickX                # Globals+$38AC: +-$7FFF from joystick or keys, decayed each VBlank (UpdateStickFromKeys); Mod24 reads it
+H4:39c2   OBJECT   StickY
+H4:39c4   OBJECT   StickButtons          # bit 0 = fire
+H4:408e   OBJECT   KeyDownTable          # Globals+$3F7A: 128 bytes indexed by raw key code, $FF while held (InputHandler)
+H4:4116   OBJECT   BlitDestPtr           # Globals+$4002: BLTDPT of the queued fill, +8000 per plane (BlitterHandler)
+H4:411c   OBJECT   BlitDestModulo        # Globals+$4008: BLTDMOD
+H4:411e   OBJECT   BlitPlanesLeft        # Globals+$400A
+H4:4120   OBJECT   BlitStartPending      # Globals+$400C: VBlankServer starts the queued blit and clears it
+H4:4122   OBJECT   BlitFillBits          # Globals+$400E: bit n set = plane n filled with ones (BLTCON0 $1FF), else cleared ($100); shifted per plane
+H4:4124   OBJECT   BlitSize              # Globals+$4010: BLTSIZE ($2A14 = 168 lines, $3214 = 200)
+H4:354    OBJECT   LightColours         # Globals+$240: four longs from StarLightColours; modules (H8, H10, H11) write it too; 8 words copied to frame -$68: colour offsets by light level (EvaluateNormal picks one by normal . light); entry 3 is the "lighting base colour"
+H9:634e   FUNC     Traffic_PopulateStub # empty (rts); Traffic_Populate calls it at H9:6216, a step left out of this build
+
+# Module slot bodies (second pass)
+# ---- Hunk 7: Mod0C (system generator)
+H7:17a    FUNC     SystemGen_ExpandString   # Mod0C slot 9: string $80xx from Mod0C_Strings (the special-system descriptions) through ExpandStringFromTable
+# ---- Hunk 7: Mod34 (system map)
+H7:4fc8   FUNC     SystemMap_Init           # Mod34 slot 0: phase 1 only: flags H4:5b2 = 0, time point H4:5b8 = GameTime, remembered zoom H4:5c0 = $7FFF002A, remembered focus slot H4:5b3 by the start choice in D0's high byte (1 -> $60, 2 -> $70, else $6F)
+H7:5008   FUNC     SystemMap_Deactivate     # Mod34 slot 8: Globals+$3A = 0, AddDefaultHotspots, SetDefaultPalette; when the map showed the current system (H4:5b2 bit 4) keeps its focus (H4:592 -> H4:5b3) and zoom (H4:5b4 -> H4:5c0) for next time
+H7:5068   FUNC     SystemMap_OpenSelected   # Mod34 slot 7 (called from the galactic map, Mod1C): map of the selected system: clears bit 4, focus = slot $72 (the primary), SystemMap_Enter, SystemMap_BuildSelectedSystem, SystemMap_DrawIcons
+H7:5086   FUNC     SystemMap_Activate       # Mod34 slot 1 (hotkey; also F2 on the galactic map): map of the current system: sets bit 4, remembered focus, SystemMap_Enter, SystemMap_CopyCurrentSystem, icon bitmaps
+H7:51a2   FUNC     SystemMap_UpdateShip     # Mod34 slot 5: a ship copied into the map's object area (controller 5): new time stamp D2/D3 -> +$7E/+$82, then moved by the elapsed time (A5Fn_02FA, A5Fn_0300 frame check, A5Fn_0246); docked ships (AI state $84) stay put
+H7:51d4   FUNC     SystemMap_Update         # Mod34 slot 3: per-frame keys and mouse: time point slider (y 178-188) and $E2/$E3 steps (then UpdateAllObjects on the copy), zoom $F7/$F8 (SystemMap_FocusZoomLimit), $F9/$FA toggles (target mode: "Click on a target..." via Comms), click -> focus/target; camera from the zoom, DrawAllObjects
+H7:5632   FUNC     SystemMap_Draw           # Mod34 slot 4: "Time point:" line ($8A00); labels (ForEachOnScreenObject SystemMap_DrawLabel) unless bit 1; on the current system with player +$9E bit 19, the "Starport selection:" list ($8A02, SystemMap_DrawStarportName)
+H7:57b8   FUNC     SystemMap_ExpandString   # Mod34 slot 9: string $8Axx from Mod34_Strings (ExpandStringFromTable)
+# ---- Hunk 7: Mod44 (starports, markets)
+H7:18fd8  FUNC     Starport_UpdateObject    # Mod44 slot 5: only stores the time stamp D2/D3 in +$7E/+$82 (no code found that hands an object to module 7; tentative)
+H7:19362  FUNC     Market_Event             # Mod44 slot 2: event 2 (arrival): Starport_FindAll, shifts the four longs H4:29b0..29bc down (H4:29b0 = 0), GenerateMarkets; event $0F (new day): Starport_DailyUpdate unless in hyperspace (PlayerFlightState 8)
+H7:193e4  FUNC     Market_Init              # Mod44 slot 0: phase 1 only: clears H4:29b0..29bc, then falls into GenerateMarkets (Starport_FindAll, system attributes, markets, bulletin boards, ships for sale, missions)
+H7:1a068  FUNC     Market_ExpandString      # Mod44 slot 9: string index $1F builds the price list (Market_ListNextGood pairs, two columns); else Mod44_Strings (commodity names) through ExpandStringFromTable
+# ---- Hunk 7: Mod54 (names)
+H7:1a2de  FUNC     Names_ExpandString       # Mod54 slot 9: string $92nn = a generated name of kind nn with seed A2 (Names_Service), D1-D3 preserved
+H7:1a2f2  FUNC     Names_Service            # Mod54 slot 7: Names_Generate with A1-A4 preserved
+# ---- Hunk 8: Mod24 (cockpit)
+H8:294a   FUNC     Cockpit_ExpandString     # Mod24 slot 9: string $86xx from Mod24_Strings (ExpandStringFromTable)
+# ---- Hunk 9: Mod2C (console)
+H9:30     FUNC     Console_Tick             # Mod2C slot 10 (per second): when the clock is shown (H4:32d): clock bitmap H9:2ec4 at (0,$A9) and the time ($3010), both buffers below time rate x100 (or with H4:32c bit 7 clear), else the current buffer only
+H9:90     FUNC     Console_Event            # Mod2C slot 2: events $0F (new day) and 3 (restart): when the clock is shown (H4:32d), bitmap H9:2f38 and Console_DrawClockAndDate
+H9:bc     FUNC     Console_Init             # Mod2C slot 0: phase 1: ConsolePanelOwner = 0, ScannerShown = 0
+# ---- Hunk 9: Mod5C (options, time, files)
+H9:32c2   FUNC     Options_SetNormalTime    # Mod5C slot 7: unless already x1: TimeRate and the chosen rate H4:29d0 = $3E2, shift 0, FrameTicks and TicksPending cleared, time icon redrawn (Cockpit_HyperspaceArrive)
+H9:3364   FUNC     Options_Update           # Mod5C slot 3: time-acceleration keys $C1-$C5 (x1..x10000, LastTickTime -= one second); in hyperspace any of them selects the hyperspace rate; above x1 refused with $98AC "Ship is Under Attack" while H4:2a00 bit 1 is set; a pending pause request (H4:39bd bit 0) pauses
+H9:3498   FUNC     Options_Deactivate       # Mod5C slot 8: FileScreenMode = 0, chosen rate x1, H4:410e = 0, Options_CommitTimeRate, AddDefaultHotspots, SetDefaultPalette
+H9:34bc   FUNC     Options_Init             # Mod5C slot 0: phase 0: preference defaults (ShapeDetail, OptSpaceDust ... from H9:32a0), time x1, default SaveDirectory/SaveExtension, CopyCommanderNameUpper, pr_WindowPtr = -1 (no DOS requesters); phase 4: default CommanderName, D0 = $404 opens the load screen, $504 loads the NVRAM save (H4:417e bytes, <= $B960) and restarts
+H9:3884   FUNC     Options_Activate         # Mod5C slot 1 (key $FE): time running -> pause; paused -> back to the cockpit if a file screen is up (Mod24 slot 1), else the Preferences screen (Options_Hotspots with on/off bitmaps, texts $9400/$9401)
+H9:3bdc   FUNC     Files_PackJumpSnapshot   # Mod5C slot 5, called directly by Hyperspace_Jump (H11:3704), not as an object controller: event $13, slot flags for the player, ZeroFreeObjectRecords, PackCompactSave into H4:418a (length H4:4186), H4:368 = 0, InitObjectSlots (tentative purpose)
+H9:4a8c   FUNC     Options_ExpandString     # Mod5C slot 9: string $94xx from Mod5C_Strings (ExpandStringFromTable)
+# ---- Hunk 10: Mod6C (comms, starport)
+H10:4c2   FUNC     Comms_Service            # Mod6C slot 7: Comms_ShowMessage with A0-A4 preserved
+H10:2e6c  FUNC     Comms_ExpandString       # Mod6C slot 9: string $98xx from Mod6C_StringTable (ExpandStringFromTable)
+# ---- Hunk 11: Mod7C (status, contracts)
+H11:14e   FUNC     Contract_BaseLaunchShip  # Mod7C slot 6 (decision step) for the mission installations Mod7C spawns ("*"/"+" names, controller $0E): within range (+$5F <= $10), 1 in 16: Traffic_SpawnShip (kind 7 for "*", else 8) at one of four approach points (Starport_Service D1 = 9), AI state 4, sent off along the installation's axes
+H11:22c   FUNC     Status_Init              # Mod7C slot 0 (every phase): clears contracts, missions, crew, wages owed, CrimeFlags, H4:2fcb (remembered page), H4:348e and H4:3522
+H11:24e   FUNC     Status_Deactivate        # Mod7C slot 8: screen-open flag H4:196 = 0, H4:32c bit 0 set, remembers the page (H4:338c -> H4:2fcb), Status_DrawPageIcon, SetColour14
+H11:3d4   FUNC     Status_Activate          # Mod7C slot 1 (F3): first press takes the screen ($70), Console_SetPanel ($9C09), lighting, camera distances from the ship's size (H4:2fa2..); then the remembered page or the equipment page, both buffers, with the rotating ship
+H11:554   FUNC     Status_Update            # Mod7C slot 3: per-frame keys on the F3 screen: 'f' refuels from the hold (Hydrogen Fuel, or Military Fuel leaving Radioactives); crew page: dismiss a crew member (docked only); cargo page: jettison 1 t (canister, controller $0B AI $50, sound $20, event $11)
+H11:d4c   FUNC     Contract_Add             # Mod7C slot 7: appends a passenger/parcel contract (D3 pay, D4 flags, D1 destination, D2 deadline, A2 client) to Contracts; by contract type a chance (table H11:d86) to send 1-3 hit ships (Contract_SendHitShip) or a Mod64 ship
+H11:e56   FUNC     Contract_Event           # Mod7C slot 2: 5 (docked) arms the contract check; $10 weekly crew wages (CrewWagesOwed when short); 2 (arrival) spawns mission targets: ships (Mod64) for types 0-2, installations on the target body for 3-6; 4 (load) zeroes the unused records; $0F/$16/$17/$19 handled too
+H11:fee   FUNC     Contract_Tick            # Mod7C slot 10: every 10th call while H4:195 bit 0 (set by Contract_Event on docking): settles one contract for this system (pay x10, reputation, cabins, rank for military deliveries) or a failed one (-2 reputation), event $19; when none is left Contract_ResolveMissions and the bit is cleared
+H11:170e  FUNC     Status_ExpandString      # Mod7C slot 9: string $9Cxx from Mod7C_StringTable (ExpandStringFromTable)
+# ---- Hunk 11: Mod84 (law), Mod94 (mining)
+H11:321a  FUNC     Law_ExpandString         # Mod84 slot 9: string $9Exx from Mod84_Strings (ExpandStringFromTable)
+H11:3910  FUNC     Mining_Init              # Mod94 slot 0 (every phase): MiningMachineCount = 0
+H11:3ed6  FUNC     Mining_ExpandString      # Mod94 slot 9: string $A2xx from Mod94_Strings (ExpandStringFromTable)
+# ---- Hunk 12: Mod1C (galaxy)
+H12:1944  FUNC     Galaxy_Draw              # Mod1C slot 4: map-centre sector offset from ($1718,$1524) as text, and when H4:544 (range check) is non-zero its status line ($84B0/$84B1 by bits 15/14)
+H12:1c7e  FUNC     Galaxy_Init              # Mod1C slot 0: phase 1: start coordinates from the 20-byte table at H12:1cbe by the start choice (D0 high byte) into CurrentSector, the map position (H4:4bc..) and the current-system position (H4:4c8..), Galaxy_SelectSystem, H4:4ba = $61, GalaxyMapZoom = 1
+H12:1d38  FUNC     Galaxy_Deactivate        # Mod1C slot 8: D0 = 0: SetDefaultPalette, Globals+$22 = 0, icon, Galaxy_RestoreConsole; D0 > 0 while the map is up: resets H4:4e5/H4:4a4, map button (Galaxy_DrawMapButton or ..A0), D0 = 1
+H12:1d58  FUNC     Galaxy_Event             # Mod1C slot 2: event 1 (jump begins): map position back to the current-system position, H4:544 and SelectedSystemDistance = 0; event $14 (mis-jump, D1 = outcome): random offset from the map position (larger when D1 > 3), for D1 <= 3 a system found in that sector becomes the position (tentative)
+H12:1e30  FUNC     Galaxy_Activate          # Mod1C slot 1 (F2): first press: icon, Console_SetPanel ($84B2), SetActiveModule($10), pointer to (0,0), Globals+$22 = -1, icon at (256,188); pressed again: Mod34 slot 1 (SystemMap_Activate)
+H12:1eea  FUNC     Galaxy_Update            # Mod1C slot 3: per-frame galactic map: keys/mouse scroll and zoom, GenerateSector for the sectors in view, density background (Galaxy_DrawDensity*), stars, labels, console readout, system selection and the body tree view
+H12:2644  FUNC     Galaxy_ExpandString      # Mod1C slot 9: index 0 / $3FE = system name for sector D3/D4 index D5 (Galaxy_SystemName; special names by table); $3FC = " (x,y)" sector coordinates; else Mod1C_StringTable
+
+# Engine routines behind the A5 jump table (second pass)
+# ---- Hunk 3
+H3:263d2  FUNC     FadeOutMusic             # A5_01A4: MusicFadingOut = $FF if the caller's Z flag is set, else 0 (seq; FadeOutMusicUnlessContinuous's tail without its tst). Only caller Options_Run, right after finding the disabled track equal to CurrentMusicTrack, so in practice it always starts the fade
+# ---- Hunk 5: 2D helpers, scanner
+H5:1effe  FUNC     GetPixelMaskTable        # A5_0114: A1 = PixelMaskTable (lea H5:21226); Galaxy_DrawDensity1x1/2x2/4x4
+H5:1f004  FUNC     GetPenTable              # A5_011A: A0 = ColourPenTable entry at offset A0.w, A1 = PixelMaskTable (the pen lookup DrawScannerContact does inline); no callers found
+H5:1f3f6  FUNC     DrawScannerContact       # A5_0078: D0 = x, D1 = row, D2 = stalk rows (negative = below, through DrawScannerStalkBelow plus a 1-row foot 2 pixels right), A0.w = ColourPenTable offset: a 2-pixel stalk up from (D0-1, D1) and a 4-pixel 2-row blip on top; at row 167 (top of the console) it stops if D3 != 0, else goes on with the colour-15 pen (H5:1c820). Scanner_PlotObject passes D3 = 0 when Globals+$2A is negative
+# ---- Hunk 5: angles
+H5:20970  FUNC     SurfaceMatrixFromAngles  # A5_0234: D0, D1 = angles (SineTable), A1 = 3x3 word matrix: the sines/cosines of MatrixFromAngles laid out differently, rows (-s1c0, c1c0, -s0), (c1, s1, 0), (s1s0, -c1s0, -c0). SystemGen_Bodies (H7:808) and Mod7CFn_02 then take column 1 (+2/+8/+$E) times the model size (ScaleVectorToLength) as the position: a surface port standing on its planet at those angles
+H5:20a54  FUNC     UnitVectorFromAngles     # A5_023A: D0 = a, D1 = b -> (D0, D1, D2) = (-cos a sin b, sin a sin b, cos b), 1.15 words; A0 = SineTable. SetOrbitPosition only
+# ---- Hunk 5: collisions and rays
+H5:283bc  FUNC     CheckCollisionsNoDamage  # A5_0324: CheckCollisions with Globals+$3E33 = 0, so CollideObjects never calls DamageObject (pushes and bounces only); used when placing ships: NewGameSetup, Traffic_SpawnShip/SpawnDocked, launches, Mining
+H5:283c2  FUNC     CheckCollisions          # A5_031E: A0 = object, A4 = area: CollideObjects against its frame parent first; that result's bit 1 (inside the parent's inner radius) moves it into or out of the parent's rotating frame (Enter/LeaveParentRotatingFrame, hold-off timer +$116 counted down by FrameTicks/2); then CollideObjects against every slot with flag $04, without flag $10, same parent, countdown 0 (model $B8 only with another $B8). D0.b = Globals+$3E2E | $3E2F (hit flags), D1.b = Globals+$3E31 (first object hit). Globals+$3E33 = $FF: damage on (Cockpit_CheckSurroundings, Traffic_Move, missiles)
+H5:29886  FUNC     CastReflectedRay         # A5_0348: continues the last CastRay: remaining distance (Globals+$3E44 - hit distance +$3EB8) >> D0, direction reflected about the hit normal (Globals+$3F20: d - 2(d.n)n), start moved to the hit point (+$3F3E, so the previous cast needs flag $200), skip slot $FF; then falls into CastRay. No callers found
+H5:29904  FUNC     CastRay                  # A5_0342: A0 = source object, A4 = area, D0-D2 = start offset (longs) from A0's position, D3-D5 = direction (1.15 words), D6.b = slot to ignore, D7/A3 = maximum distance (low/high long), A2.w = flags: tests every slot with flag $04 and countdown 0 in A0's frame family (RayTestObject: bounding spheres, model collision programs), nearest hit kept. Flags: $200 hit point -> Globals+$3F3E, $400 also in the parent frame -> +$3F26, $800 surface normal -> +$3F20 ($1000/$2000 frame variants). Returns D0.b = Globals+$3EA6 (negative = hit), D1.b = slot hit, D2/D3 = hit distance. FireWeapon, Cockpit_DrawScene, Cockpit_AtmosphereEffects, SteerToTargetAvoiding
+# ---- Hunk 5: keyboard
+H5:2abac  FUNC     GetHeldKey               # A5_0036: D0.b = the key now held (HeldKey H4:408b, raw code through the keymap as GetKey does; $FF = a hotspot held with the left button -> KeyCode), 0 if none; D1.w = HeldKeyTime (polls since it went down); clears KeyPending so GetKey does not also return it. Galactic map and system map (scroll/zoom while held)
+H5:2abba  FUNC     ClearHeldKey             # A5_003C: HeldKey = 0 (Mod1C; Comms_ClearMenu does the same inline)
+# ---- Hunk 5: restart
+H5:2ba4e  FUNC     RestartAtIntro           # A5_035A: SP = MainLoopStack, clock and frame counters cleared, screens cleared; D0 != 0 first plays the death scene: aux model +$5A = 6 (AuxModelTable entry 3) with CommanderName in its +$F6 text, camera receding (z from 250000 down to -700000 over time, any key skips; the gravestone, tentative); then jumps into Main at the intro (H5:2bc0a), where keys '1'-'5' choose the start ($0001/$0101/$0201/$0501/$0401 to InitGameState). Callers: FlightUpdateCase_58 (player destroyed), Starport_ArrestPlayer, Options_Run
+# ---- Hunk 5: vectors and matrices
+H5:2c1c6  FUNC     UnitVector16             # A5_030C: (D0, D1, D2) words -> unit vector (D3, D4, D5), length $7F01 (1.15): copies D0-D2 to D3-D5 and falls into NormalizeVector16
+H5:2c1f0  FUNC     OrthonormalizeMatrix     # A5_0306: A0 = 3x3 word matrix: column 2 (+4/+$A/+$10) normalised and kept, column 1 = column 2 x column 0 normalised, column 0 = column 1 x column 2; ApplyRotationRates when its drift budget runs out, CollideObjects (between SwapMatrixAxesYZ calls), Cockpit_LaunchExit, Cockpit_AtmosphereEffects
+H5:2c318  FUNC     ApplyRotationRates       # A5_02AC: A0 = object: D5 != 0 first adds the rotation demand +$E4/+$E6/+$E8 x D6 (<= $7FFF) to the rates +$86/+$88/+$8A; then turns the matrix by each rate, at most D7 per axis (D7 halved for models >= $3A, quartered >= $46), in shift-and-add steps (RotationStepForAngle), subtracting the angle turned from the rate: +$86 turns columns 1/2, +$88 columns 0/1, +$8A columns 0/2. Byte +$12 counts down per step (table H5:2c4f4) and at zero re-orthonormalises (OrthonormalizeMatrix, +$12 = 60)
+H5:2c834  FUNC     TurnTowardsThrust        # A5_02B2: A0 = ship: rotation demand from its thrust, +$E8 = thrust x (+$8C) >> 3, +$E4 = -(thrust y (+$8E) >> 2), so the nose follows the lateral thrust; TrafficDecideCase_78 when still far from its target
+H5:2c84a  FUNC     AimAtSteeringVector      # A5_02C4: A0 = ship: rotation demand towards the steering vector +$DC..+$E0: +$E4 = -(v . column 1), +$E8 = v . column 0, +$E6 = 0; v behind (v . column 2 < 0) -> full +-$4000 turns. AI attack, missile and launch cases
+H5:2c8c6  FUNC     TurnAwayFromSteeringVector  # A5_02CA: the opposite of AimAtSteeringVector: +$E4 = v . column 1, +$E8 = -(v . column 0), +$E6 = 0; v in front -> near-full turns ((x >> 8) ^ $3FFF). TrafficDecideCase_0C (breaking off when close), TrafficDecideCase_28 (evading a missile)
+H5:2c93e  FUNC     LevelWingsToGravity      # A5_02BE: A0 = ship: +$E6 (the +$88 demand, turning columns 0/1) = -(column 0 . Globals+$3E28) >> 2, Globals+$3E28 being the direction from the frame parent written by ApplyGravity: keeps the ship's x axis level with the planet's surface; Cockpit_UpdateThrust (tentative purpose)
+H5:2c968  FUNC     AlignWithObject          # A5_02B8: A0 = ship, A1 = reference (a starport): rotation demand that lines the ship's axes up with A1's: +$E6 from column 0 . A1's column 1, and when D7 != 0 also +$E4 and +$E8; in A1's rotating frame (+$44 = A1, +$45 set) against the identity instead. Docking: FlightPlayerCase_0C/10, TrafficDecideCase_80, TrafficMoveCase_74
+H5:2ca20  FUNC     RelativePositionWords    # A5_0312: position of A1 relative to A0 (GetObjectAbsolutePosition for A0's cache, then GetObjectRelativePosition) reduced to words D0-D2 below $4000 with the shift in D7 (Vector64ToWords at H5:2ca30), A0 kept. D7 serves as a log2 range: the AI compares it with 4-11, UpdateReferenceFrame with each body's +$B0
+H5:2caa8  FUNC     RelativePosition64       # A5_0318: D0-D5 = 64-bit position of A1 relative to A0 (low longs D0-D2, high D3-D5), A0 kept; FlightPlayerCase_10, TrafficMoveCase_74 (docking bay)
+# ---- Hunk 5: flight model
+H5:2cc38  FUNC     SteerToTargetAvoiding    # A5_02DC: SteerToTarget with obstacle avoidance: every few frames (+$11C, by TimeRateShift) a CastRay along the steering direction, as far as the ship travels in 2^(TimeRateShift+11) ticks (flags $1880/$5880); a hit nearer than the target bends +$DC..+$E0 to normal/2 + direction/4. TrafficDecideCase_04 (attack), TrafficDecideCase_78
+H5:2cd92  FUNC     SteerToTarget            # A5_02D6: A0 = ship, A1 = target, D7 = approach exponent: steering vector to the target plus its +$D6 offset (TargetVectorWords) -> +$DC..+$E2; wanted velocity = target velocity (RelativeVelocity) + the steering vector scaled by the square root of the distance -> velocity change +$C6..+$CE; returns D0-D2 = that change in the ship's axes (MatrixTMulVectorExt; callers hand it to SetObjectThrustClamped) and D7 = distance exponent. Within the Globals+$28C0 radius with an offset set it snaps into place: same frame as the target (UpdateReferenceFrame), position = target + offset, velocity matched, +$C0..+$CE and thrust cleared (formation flying, tentative)
+H5:2cfb8  FUNC     ThrottleToSpeed          # A5_02D0: A0 = ship, D6 = wanted speed (signed) along column 2 (the nose): +$C6..+$CE = that velocity minus +$62..+$6A; returns it as words D0-D2 (NormalizeVector32) shifted left by min(D7 + 2, 4). Cockpit_UpdateThrust's auto-throttle to the set speed
+H5:2d104  FUNC     ApplyThrust              # A5_02EE: A0 = ship, D7 = ticks: velocity +$62..+$6A += matrix x thrust (+$8C/+$8E/+$90) x D7/8, fractions carried in +$C0..+$C4; FlightPlayerCase_00/48 (manual flight)
+H5:2d1d6  FUNC     ApplyThrustCapped        # A5_02E8: as ApplyThrust, but on each axis the step is capped at the wanted change +$C6..+$CE (0 when it points the other way) and skipped on overflow, so the ship settles on the velocity set by ThrottleToSpeed / SteerToTarget; player flight cases, missiles, Traffic_Move
+H5:2d364  FUNC     ApplyGravity             # A5_02FA: A0 = object, D7 = ticks: when its frame parent has gravity (+$7A mantissa, +$7C exponent; 0 = none), the direction from the parent (position reduced to words) -> Globals+$3E28 and velocity += -dir x gravity / r^3 x D7 (inverse square). Cockpit_UpdateThrust, FlightPlayerCase_04, Traffic_Move, missiles, cargo, Mod34
+H5:2d58c  FUNC     UpdateReferenceFrame     # A5_0300: A0 = object not in a rotating frame (+$45 = 0): picks its frame of reference by RelativePositionWords range minus each body's +$B0: back to the grandparent (MoveToParentsFrame) when nearer to it, else the nearest slot-flag-$10 object with the same parent (or the grandparent's child it is inside); on a change +$44, position and velocity (ObjectVelocity) are re-expressed, event $0B. Cockpit_UpdateThrust (every 13 frames, +$119), Traffic_CheckFrame, SteerToTarget, Mod34
+# ---- Hunk 5: drawing objects
+H5:2d68e  FUNC     DrawBackgroundStars      # A5_0270: A3 = camera: model $B0 drawn through DrawModelInViewSpace in a scratch record with the camera's matrix (+$46 when +$45 is set, after UpdateObjectFrameMatrix) at view position (0, 0, $200); Cockpit_DrawScene when OptBackgroundStars is on
+H5:2d90e  FUNC     DrawAllObjectsWithEffects  # A5_025E: Cockpit_DrawScene's DrawAllObjects: Globals+$256 bit 1, SetupObjectLighting (A3 = camera), then every slot with flag 8 and countdown 0: +$72 = the lighting time word; effect bits +$11D: with +$11B running two randomly turned copies of model $C8 (+$74 = +$11C; the ECM / energy-bomb flash), bit 1 DrawWeaponFire, bit 0 the object drawn once as model $C0 at its own scale instead of itself (hit flash, tentative); bits 0-1 cleared after use. The slot in Globals+$260 is not drawn (screen x/y = $8000: the player's own ship in internal views)
+H5:2dbc6  FUNC     ResetObjectCountdowns    # A5_0282: Globals+$23E = 0 (SetupObjectLighting looks for the light source again), then falls into ForEachObject with A3 = H5:2dbc0 (clr.b +$61): every object updates next frame. Mod34Fn_03 (system map time jumps)
+# ---- Hunk 5: ship systems
+H5:2e568  FUNC     UpdateShipSystems        # A5_01F8: A0 = ship, D1 = time step: shields +$B4 recharge towards +$B6 (max x D1 >> 6, >> 5 with the energy booster, bit 12), hull auto-repair (bit 15) towards ShipData mass x 4, timers +$11A and +$11B count down (+$11B at 0 clears +$11D bits 5/6), laser heat +$BE cools by D1 << 10 (<< 12 with the laser cooling booster, bit 16); then fuel = (|thrust x| + |y| + |z|) x ShipData mass / 512 x D1 and falls into BurnFuel. Cockpit_PlayerTimers, Traffic_CheckFrame
+H5:2e6e0  FUNC     UpdateServiceWear        # A5_01FE: A0 = player ship, D1 = elapsed: H4:376 counts down; at each $1A5E0 the two service counters H4:47a (equipment) and H4:47c (drive) drop by one and a random byte above them breaks a random piece of equipment (BreakRandomEquipment) or the hyperdrive (+$A6 = 0, fuel 0, its DriveMassTable mass freed); then Mod6C slot 7 for the message (strings $98B5/$98B6). Cockpit_PlayerTimers
+# ---- Hunk 6
+H6:62c    FUNC     RandomRangeSeeded        # A5_0024: RandomRange on a caller-held seed: D1 += D2, D2 = rol(D2, 5), D1 += D2, swap D1 (D1/D2 updated in place); D0 = D0 x D1.w >> 16, Z set when 0. Names_* (Mod54, seed from the object), CommsActionCase_3A/3B/50
+H6:648    FUNC     TimeDeltaTimesRate       # A5_0240: D1:D0 = (D3:D2 - D1:D0) x D4 x 8, signed 64-bit (high longs in D1/D3; Mul64By32x8): ObjectFlight_Update advances an orbit's phase +$90 by (now - stamp +$7E) x rate +$98; SystemGen_Bodies the same from time 0
+H6:668    FUNC     SetOrbitPosition         # A5_024C: A1 = body, D0 = orbit tilt angle (+$9C), D1 = phase (+$94: angle in the high word), D6 = radius mantissa (+$86), D7 = radius exponent (+$88): position on a circular orbit, interpolated between the UnitVectorFromAngles points at angle & $FFF0 and +16 by the phase fraction, -> 64-bit +$2C..+$43; the chord between them -> +$8A..+$8E, which ObjectIntegrateVelocity steps along while the angle stays in the same 16-step. ObjectFlight_Update, SystemGen_Bodies, Hyperspace_PlaceShip and Traffic_PlaceRandomly (random angles)
+H6:80e    FUNC     ObjectMoveByVelocity     # A5_0246: A0 = object, D3:D2 = time (signed 64-bit, D3 high): position +$2C..+$43 += velocity +$62..+$6A x time / 512 (ScaleVectorBy64). Traffic_Move and the missile/cargo/debris cases, FlightPlayerCase_58, Mod34
+H6:976    FUNC     ActivateEcm              # A5_0366: A0 = ship: naval ECM (equipment bit 7) -> Globals+$256 bits 3 and 2, effect $1A; ECM (bit 3) -> bit 2, effect $19 (PlaySoundEffectAt by +$5F); either sets +$11B = 2 and +$11D bit 5 (bit 6 cleared) for the flash; nothing without one. Cockpit_HandleKeys, TrafficDecideCase_28 (evading a missile)
+H6:cb0    FUNC     SpawnSmokePuff           # A5_0336: D0-D5 = 64-bit position, D7 = flags: only while time runs (TimeRate != 0); D7 bit 0 clear = only half the time (RandomStep sign); SpawnObject(flags $29, model $C2), controller $0B, AI state $5C, +$7A = random | $8000 (life, counted down by the $5C case), random orientation; D7 bit 1 -> +$58 += 2, bit 2 -> +$58 -= 1. Missile exhaust (state $44), ships with +$11A running (damaged), destroyed ships ($64), cargo, the player's laser hit point (H8:7a4) (smoke vs debris tentative)
+# ---- Globals (sure from the code)
+H4:408a   OBJECT   LastRawKey               # Globals+$3F76: last raw key code InputHandler saw go down; a repeat of the same code is ignored
+H4:408b   OBJECT   HeldKey                  # Globals+$3F77: raw code of the key held down (InputHandler; 0 on release), $FF while UpdatePointer holds a hotspot with the left button; GetHeldKey, ClearHeldKey
+H4:408c   OBJECT   HeldKeyTime              # Globals+$3F78: word, polls since HeldKey went down (UpdatePointer increments it each VBlank, a press resets it); GetHeldKey D1, Cockpit_ScaleControlRate
+H4:3f47   OBJECT   CollisionDamageOn        # Globals+$3E33: $FF from CheckCollisions, 0 from CheckCollisionsNoDamage; CollideObjects calls DamageObject only when set
+H4:3f45   OBJECT   CollisionFirstHitSlot    # Globals+$3E31: slot of the first object CollideObjects hit this check (D1 from CheckCollisions)
+H4:3f3c   OBJECT   GravityDirection         # Globals+$3E28: 3 words, direction from the frame parent to the object (position reduced to words), written by ApplyGravity; LevelWingsToGravity
+H4:3fba   OBJECT   RayResult                # Globals+$3EA6: long, bit 31 = CastRay hit, low byte = slot hit
+H4:3fcc   OBJECT   RayHitDistance           # Globals+$3EB8: 64-bit distance to the nearest hit (low, high), starts at the maximum
+H4:4034   OBJECT   RayHitNormal             # Globals+$3F20: 3 words, surface normal at the hit (flag $800); CastReflectedRay reflects about it
+H4:4052   OBJECT   RayHitPoint              # Globals+$3F3E: 64-bit hit point (flag $200), D0-D2 low, D3-D5 high
+## SIGNATURES

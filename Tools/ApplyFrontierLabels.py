@@ -43,6 +43,7 @@ JUMP_TABLES = (
     (0x015246B0, 0x015246B0, 7, 2, None, 1),                   # PolyEdgeCase_02: skip 1/3/5 model bytes
     (0x01A00FB4, 0x01A00FB4, 7, 2, None, 1),                   # CommsActionCase_6E, first table
     (0x01A00FD4, 0x01A00FD4, 7, 2, None, 1),                   # CommsActionCase_6E, second table
+    (0x01700C66, 0x017002F6, 23, 2, "BodyClassCase", 1),       # SystemGen_AddBody: finishing routine per body class
 )
 # Tables of long code pointers behind 'movea.l (T,An,Dn),Am; jmp (Am)': (jmp address, table address, entries). The
 # targets become cases of a switch in the function that holds the jmp.
@@ -85,6 +86,90 @@ def AddSecondary(_at, _name):
 
 created = renamed = newFunctions = 0
 listing = program.getListing()
+# Data types and register signatures from FrontierTypes.txt. Structures are built at the stated offsets (the records
+# are only partly understood, so the gaps stay undefined) in category /Frontier, replacing an earlier version. A
+# signature gives a routine custom storage: its result and arguments in the registers the code uses, typed, so the
+# decompiler shows GetObjectA0's A0 as a returned Object pointer instead of dropping it. The calling convention set
+# above stays: it still says which registers the routine changes.
+from ghidra.program.model.data import (CategoryPath, StructureDataType, PointerDataType, ArrayDataType,
+                                       DataTypeConflictHandler, VoidDataType, ByteDataType, SignedByteDataType,
+                                       WordDataType, ShortDataType, DWordDataType, IntegerDataType, QWordDataType,
+                                       LongLongDataType, CharDataType)
+from ghidra.program.model.listing import ParameterImpl, ReturnParameterImpl, VariableStorage, Function
+
+FunctionUpdateType = Function.FunctionUpdateType
+
+CATEGORY = CategoryPath("/Frontier")
+BASIC = {"u8": ByteDataType.dataType, "s8": SignedByteDataType.dataType, "u16": WordDataType.dataType,
+         "s16": ShortDataType.dataType, "u32": DWordDataType.dataType, "s32": IntegerDataType.dataType,
+         "u64": QWordDataType.dataType, "s64": LongLongDataType.dataType, "char": CharDataType.dataType,
+         "void": VoidDataType.dataType}
+manager = program.getDataTypeManager()
+structs, signatures, dataItems = [], [], []
+for lineNumber, line in enumerate(open(os.path.join(TOOLS, "FrontierTypes.txt"), encoding="utf-8"), 1):
+    comment = line.split("#", 1)[1].strip() if "#" in line else None
+    words = line.split("#", 1)[0].split()
+    if not words:
+        continue
+    if words[0] == "STRUCT":
+        structs.append((words[1], int(words[2], 16), comment, []))
+    elif words[0] == "SIGNATURE":
+        signatures.append((words[1], words[2], words[3:], lineNumber))
+    elif words[0] == "DATA":
+        dataItems.append((words[1], words[2], lineNumber))
+    else:
+        structs[-1][3].append((int(words[0], 16), words[1], words[2], comment))
+
+
+def TypeNamed(_text):
+    count = None
+    if _text.endswith("]"):
+        _text, count = _text[:-1].split("[")
+    pointer = _text.endswith("*")
+    base = _text.rstrip("*")
+    dataType = BASIC.get(base) or manager.getDataType(CATEGORY, base)
+    if dataType is None:
+        raise ValueError("FrontierTypes.txt: unknown type %s" % base)
+    if pointer:
+        dataType = PointerDataType(dataType, 4, manager)
+    if count is not None:
+        dataType = ArrayDataType(dataType, int(count, 0), dataType.getLength())
+    return dataType
+
+
+def Storage(_register, _dataType):
+    if _dataType.getLength() not in (1, 2, 4):
+        raise ValueError("FrontierTypes.txt: %s cannot hold %s" % (_register, _dataType.getName()))
+    suffix = {1: "b", 2: "w", 4: ""}[_dataType.getLength()]
+    return VariableStorage(program, program.getRegister(_register + suffix))
+
+
+typesChanged = signaturesSet = 0
+tx = program.startTransaction("Types and signatures")
+try:
+    for name, size, comment, fields in structs:  # empty first, so the records can point at each other
+        if manager.getDataType(CATEGORY, name) is None:
+            manager.addDataType(StructureDataType(CATEGORY, name, size), DataTypeConflictHandler.REPLACE_HANDLER)
+    for name, size, comment, fields in structs:
+        built = StructureDataType(CATEGORY, name, size, manager)
+        built.setDescription(comment or "")
+        for offset, typeText, fieldName, fieldComment in fields:
+            dataType = TypeNamed(typeText)
+            built.replaceAtOffset(offset, dataType, dataType.getLength(), fieldName, fieldComment)
+        existing = manager.getDataType(CATEGORY, name)
+
+        def Shape(_structure):
+            return (_structure.getLength(), _structure.getDescription() or "",
+                    [(c.getOffset(), c.getLength(), c.getDataType().getDisplayName(), c.getFieldName() or "",
+                      c.getComment() or "") for c in _structure.getDefinedComponents()])
+        if Shape(existing) != Shape(built):
+            existing.replaceWith(built)
+            existing.setDescription(built.getDescription())
+            typesChanged += 1
+finally:
+    program.endTransaction(tx, True)
+
+fileNames = set(name for address, size, kind, name in labels)
 tx = program.startTransaction("Apply FrontierLabels.txt")
 try:
     for address, size, kind, name in labels:
@@ -110,6 +195,7 @@ try:
                     continue
                 stem = re.match(r"^[A-Za-z]+_[0-9A-F]{2}(?=_|$)", name)
                 replace = (DEFAULT.match(current) or (GENERATED.match(current) and not GENERATED.match(name))
+                           or (not GENERATED.match(current) and current not in fileNames)  # renamed in the file
                            or name.startswith(current + "_")  # a refined name: ShapeOp_03 -> ShapeOp_03_Triangle
                            or (stem and current.startswith(stem.group(0) + "_")))  # a corrected one: ShapeOp_03_Line
                 if replace:
@@ -129,6 +215,17 @@ try:
             if not GENERATED.match(name):
                 label.setPrimary()
             created += 1
+    # A name the file gives at one address and the program also has at another (a label moved in the file): drop the
+    # stale plain label.
+    where = {}
+    for address, size, kind, name in labels:
+        where.setdefault(name, set()).add(address)
+    for name, addresses in where.items():
+        for symbol in list(symbols.getGlobalSymbols(name)):
+            if symbol.getAddress().getOffset() not in addresses and symbol.getSymbolType().toString() == "Label" \
+                    and symbol.getSource() != SourceType.DEFAULT:
+                symbol.delete()
+                created += 1
     for block in program.getMemory().getBlocks():
         if block.getName() in ("custom_chips", "cia_a", "cia_b"):
             block.setVolatile(True)
@@ -183,14 +280,14 @@ try:
                 if symbol.getSource() == Source.ANALYSIS and re.match(r"^(caseD|switchD|switchdataD)_", symbol.getName()):
                     symbol.delete()
 
-    def MakeFunction(_at, _name):
+    def MakeFunction(_at, _name, _split=False):
         global discovered
         existing = functions.getFunctionAt(_at)
         if existing is not None:
             if _name and DEFAULT.match(existing.getName()):
                 existing.setName(_name, SourceType.USER_DEFINED)
             return
-        if functions.getFunctionContaining(_at) is not None:
+        if functions.getFunctionContaining(_at) is not None and not _split:
             if listing.getInstructionAt(_at) is None:
                 disassemble(_at)
             return
@@ -266,8 +363,29 @@ try:
                     if listing.getInstructionAt(at) is not None:
                         discovered += 1
             continue
-        for target in sorted(targets):
-            MakeFunction(space.getAddress(target), "%s_%02X" % (prefix, targets[target]))
+        for target in sorted(targets):  # an entry of the table is a routine even inside another one's body
+            MakeFunction(space.getAddress(target), "%s_%02X" % (prefix, targets[target]), True)
+
+    # Shared tails: Ghidra's Shared Return Calls analysis makes a function where several routines jump to a common
+    # tail. Every routine of the game has a name in FrontierLabels.txt, so a FUN_ that nothing calls (only jumps
+    # reach it) is such a tail: remove it, and the branches into it become ordinary jumps again.
+    for function in list(functions.getFunctions(True)):
+        if function.isThunk() or not function.getName().startswith("FUN_"):
+            continue
+        entry = function.getEntryPoint()
+        incoming = list(references.getReferencesTo(entry))
+        users = [listing.getInstructionAt(r.getFromAddress()) for r in incoming]
+        if not incoming or any(not r.getReferenceType().isFlow() for r in incoming) \
+                or any(u is None or re.match(r"(jsr|bsr)", str(u)) for u in users):
+            continue
+        functions.removeFunction(entry)
+        strayFunctions += 1
+        for user in users:
+            if user.getFlowOverride() == FlowOverride.CALL_RETURN and not user.getFlowType().isComputed():
+                user.setFlowOverride(FlowOverride.NONE)
+            owner = functions.getFunctionContaining(user.getAddress())
+            if owner is not None:
+                CreateFunctionCmd.fixupFunctionBody(program, owner, TaskMonitor.DUMMY)
     for instruction in listing.getInstructions(True):
         match = re.match(r"lea \((-?0x[0-9a-f]+),PC\),A3$", str(instruction))
         if not match:
@@ -418,6 +536,23 @@ try:
     switches = 0
     thunksMade = 0
 
+    # A 'jsr (B,PC,Xn)' through a table whose targets are all routines calls one of them: a computed-call reference to
+    # each makes the dispatcher show up among their callers (the decompiler still shows one indirect call).
+    for instruction in listing.getInstructions(True):
+        call = re.match(r"jsr \((0x[0-9a-f]+),PC,[AD][0-7]w?\*0x1\)$", str(instruction))
+        if not call or int(call.group(1), 16) not in tableTargets:
+            continue
+        targets = sorted(tableTargets[int(call.group(1), 16)])
+        if not all(functions.getFunctionAt(space.getAddress(t)) for t in targets):
+            continue
+        have = set(r.getToAddress().getOffset() for r in instruction.getReferencesFrom()
+                   if r.getReferenceType() == RefType.COMPUTED_CALL)
+        for t in targets:
+            if t not in have:
+                references.addMemoryReference(instruction.getAddress(), space.getAddress(t), RefType.COMPUTED_CALL,
+                                              SourceType.USER_DEFINED, 0)
+                switches += 1
+
     # A switch override lives in its function's namespace: drop one whose jump has since moved to another function
     # (a split such as PolySkipEdges), so the owner gets it written afresh.
     def Overridden(_function, _jump):
@@ -500,6 +635,13 @@ try:
     conditionalTails = 0
     for instruction in listing.getInstructions(True):
         flow = instruction.getFlowType()
+        if instruction.getFlowOverride() == FlowOverride.CALL_RETURN and not flow.isComputed() \
+                and re.match(r"(b[a-z]{2}|dbcc|db[a-z]{1,2})(\.[bw])?\s|(bra|jmp)(\.[bwl])?\s+0x", str(instruction)) \
+                and not str(instruction).startswith("bsr") and instruction.getFlows() \
+                and all(functions.getFunctionAt(t) is None for t in instruction.getFlows()):
+            instruction.setFlowOverride(FlowOverride.NONE)  # stale: its target is no longer a routine
+            conditionalTails += 1
+            continue
         if not flow.isJump() or flow.isComputed() or instruction.getFlowOverride() == FlowOverride.CALL_RETURN:
             continue
         owner = functions.getFunctionContaining(instruction.getAddress())
@@ -514,6 +656,9 @@ try:
     for jump, table, entries in POINTER_SWITCHES:
         instruction = listing.getInstructionAt(space.getAddress(jump))
         owner = functions.getFunctionContaining(space.getAddress(jump))
+        if instruction is not None and instruction.getFlowOverride() == FlowOverride.CALL_RETURN:
+            instruction.setFlowOverride(FlowOverride.NONE)  # Shared Return Calls took it for a tail call
+            switches += 1
         targets = sorted(set(memory.getInt(space.getAddress(table + 4 * n)) & 0xFFFFFFFF for n in range(entries)))
         done = set(r.getToAddress().getOffset() for r in instruction.getReferencesFrom()
                    if r.getReferenceType() == RefType.COMPUTED_JUMP and r.getSource() == SourceType.USER_DEFINED)
@@ -662,17 +807,10 @@ try:
 
     # Data types: ShipData on every ship record of the default model table, Hotspot arrays on the click tables,
     # Commodity on the commodity table.
-    from ghidra.program.model.data import (ArrayDataType, CategoryPath, DataTypeConflictHandler, ShortDataType,
-                                           StructureDataType, WordDataType)
+    from ghidra.program.model.data import ArrayDataType, CategoryPath
     memory = program.getMemory()
     types = program.getDataTypeManager()
     typeCategory = CategoryPath("/Frontier")
-
-    def AddStructure(_name, _fields):
-        structure = StructureDataType(typeCategory, _name, 0)
-        for fieldName, fieldType in _fields:
-            structure.add(fieldType, 2, fieldName, None)
-        return types.addDataType(structure, DataTypeConflictHandler.REPLACE_HANDLER)
 
     def PutData(_at, _type):
         if listing.getDataAt(_at) is not None and listing.getDataAt(_at).getDataType().isEquivalent(_type):
@@ -681,16 +819,16 @@ try:
         listing.createData(_at, _type)
         return 1
 
-    signed, word = ShortDataType.dataType, WordDataType.dataType
-    shipData = AddStructure("ShipData", [
-        ("forwardThrust", signed), ("reverseThrust", signed), ("gunMounts", word), ("mass", signed),
-        ("internalCapacity", signed), ("priceThousands", signed), ("viewSize", signed), ("nameStringId", word),
-        ("crew", signed), ("missilePylons", signed), ("drive", signed), ("combatPoints", signed)])
-    commodity = AddStructure("Commodity", [
-        ("basePrice", signed), ("priceSwing", signed), ("baseStock", signed), ("stockSwing", signed)])
-    hotspot = AddStructure("Hotspot", [("x1", signed), ("y1", signed), ("x2", signed), ("y2", signed), ("key", signed)])
+    shipData = types.getDataType(typeCategory, "ShipData")  # from FrontierTypes.txt
+    commodity = types.getDataType(typeCategory, "Commodity")
+    hotspot = types.getDataType(typeCategory, "Hotspot")
     typed = 0
     modelTable = space.getAddress(MODEL_TABLE)
+    modelRecord = types.getDataType(typeCategory, "ModelRecord")
+    starts = sorted(set(memory.getInt(modelTable.add(4 * entry)) for entry in range(MODEL_COUNT)) - set([0]))
+    for index, offset in enumerate(starts):  # every header, unless the next one starts inside it
+        if offset > 0 and (index + 1 == len(starts) or starts[index + 1] - offset >= modelRecord.getLength()):
+            typed += PutData(modelTable.add(offset), modelRecord)
     for entry in range(MODEL_COUNT):
         offset = memory.getInt(modelTable.add(4 * entry))
         if offset <= 0:
@@ -706,6 +844,11 @@ try:
             count += 1
         typed += PutData(at, ArrayDataType(hotspot, count, 10))
     typed += PutData(space.getAddress(COMMODITY_TABLE), ArrayDataType(commodity, 31, 8))
+    labelAddress = dict((name, address) for address, size, kind, name in labels)
+    for name, typeText, lineNumber in dataItems:  # DATA lines of FrontierTypes.txt
+        if name not in labelAddress:
+            raise ValueError("FrontierTypes.txt:%d: no label %s" % (lineNumber, name))
+        typed += PutData(space.getAddress(labelAddress[name]), TypeNamed(typeText))
 
     # Plate comments from FrontierPlates.txt: '@ <hunk:offset> <name>' starts a block that runs to the next '@'.
     plates = 0
@@ -1027,9 +1170,42 @@ finally:
 if unheldCalls:
     print("A5/A6 changed at calls through them, left as they are: %s" % sorted(set(unheldCalls)))
 
+tx = program.startTransaction("Signatures")
+try:
+    byName = {}
+    for function in functions.getFunctions(True):
+        byName[function.getName()] = function
+    for name, result, arguments, lineNumber in signatures:
+        function = byName.get(name)
+        if function is None:
+            raise ValueError("FrontierTypes.txt:%d: no function %s" % (lineNumber, name))
+        if result == "void":
+            returned = ReturnParameterImpl(VoidDataType.dataType, program)
+        else:
+            register, typeText = result.split(":", 1)
+            returned = ReturnParameterImpl(TypeNamed(typeText), Storage(register, TypeNamed(typeText)), program)
+        parameters = []
+        for argument in arguments:
+            register, typeText, argumentName = argument.split(":")
+            dataType = TypeNamed(typeText)
+            parameters.append(ParameterImpl("_" + argumentName, dataType, Storage(register, dataType), program,
+                                            SourceType.USER_DEFINED))
+        wanted = (str(returned.getVariableStorage()), returned.getDataType().getName(),
+                  [(p.getName(), str(p.getVariableStorage()), p.getDataType().getName()) for p in parameters])
+        current = (str(function.getReturn().getVariableStorage()), function.getReturn().getDataType().getName(),
+                   [(p.getName(), str(p.getVariableStorage()), p.getDataType().getName()) for p in function.getParameters()])
+        if not function.hasCustomVariableStorage() or wanted != current:
+            from java.util import ArrayList
+            function.updateFunction(function.getCallingConventionName(), returned, ArrayList(parameters),
+                                    FunctionUpdateType.CUSTOM_STORAGE, True, SourceType.USER_DEFINED)
+            signaturesSet += 1
+finally:
+    program.endTransaction(tx, True)
+
 print("labels in file: %d, labels created: %d, functions renamed: %d, functions created: %d, A5 call overrides: %d,"
       " comments set: %d, plates set: %d, bodies fixed: %d, data typed: %d, A5/A6 references dropped: %d,"
       " functions discovered: %d, flows repaired: %d, wrong computed references deleted: %d, volatile ranges made: %d,"
-      " stray functions removed: %d, thunks made: %d, tail calls: %d, calling conventions set: %d, A5/A6 references dropped where they do not hold: %d (context dropped at %d)"
+      " stray functions removed: %d, thunks made: %d, tail calls: %d, calling conventions set: %d, A5/A6 references dropped where they do not hold: %d (context dropped at %d), types changed: %d, signatures set: %d"
       % (len(labels), created, renamed, newFunctions, overrides, comments, plates, fixed, typed, unassumed, discovered,
-         repaired, guesses, madeVolatile, strayFunctions, thunksMade, conditionalTails, conventionsSet, unheld, unheldSites))
+         repaired, guesses, madeVolatile, strayFunctions, thunksMade, conditionalTails, conventionsSet, unheld, unheldSites, typesChanged,
+         signaturesSet))

@@ -170,45 +170,26 @@ Header: hotkey $F2, event mask $02 (bits 1), per-frame update no, draw no
 Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
 
 @ H5:2b3a6 Unref_H5_2B3A6
-Unref_H5_2B3A6: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+Unref_H5_2B3A6: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
 @ H5:2bf12 Unref_H5_2BF12
-Unref_H5_2BF12: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+Unref_H5_2BF12: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
 @ H5:2c0a8 Unref_H5_2C0A8
-Unref_H5_2C0A8: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+Unref_H5_2C0A8: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
-@ H7:c68 Mod0C_Unref_H7_C68
-Mod0C_Unref_H7_C68: no reference to it was found (no call, no slot in Mod0C's branch table, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
-
-@ H7:e58 Mod0C_Unref_H7_E58
-Mod0C_Unref_H7_E58: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
-
-@ H3:6fe Unref_H3_6FE
-Unref_H3_6FE: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+@ H3:6fe Music_StartFadeOut
+Music_StartFadeOut: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
 @ H5:1ee8c Unref_H5_1EE8C
-Unref_H5_1EE8C: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+Unref_H5_1EE8C: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
 @ H5:2aa4a Unref_H5_2AA4A
-Unref_H5_2AA4A: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
+Unref_H5_2AA4A: dead code. Nothing reaches it: no relocated pointer or raw address in any hunk, no PC-relative
+branch, lea or pea, no entry in a word-offset or jump table, and the routine before it ends in rts.
 
-@ H7:e9e Mod0C_Unref_H7_E9E
-Mod0C_Unref_H7_E9E: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
-
-@ H7:ecc Mod0C_Unref_H7_ECC
-Mod0C_Unref_H7_ECC: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.
-
-@ H7:eee Mod0C_Unref_H7_EEE
-Mod0C_Unref_H7_EEE: no reference to it was found (no call, no jump-table entry, no pointer in the image).
-Either dead code or reached by a computed jump not yet resolved.

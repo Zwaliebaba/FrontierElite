@@ -36,7 +36,7 @@ Three places break the rule:
   node before left behind. `BeginPolygon` and `BeginComplexPolygon` pop their return address into A5
   and point A6 at an edge buffer they allocate on the stack. `AddPolygonEdge`'s `(0xE70,A6)` is an
   offset into that buffer, not `Globals+$E70`.
-- **Any routine some caller reaches with the register changed.** Examples: `Cockpit_StartJump` builds
+- **Any routine some caller reaches with the register changed.** Examples: `Cockpit_InHyperspace` builds
   an object on the stack and sets `A6 = SP`, `GetObjectA6` returns an object in A6, and
   `CloseInputDevice` loads a library base.
 
@@ -97,12 +97,13 @@ closed, so only the current screen is updated and drawn.
 
 | Slot | Called by | Purpose |
 |---|---|---|
-| 0 | `InitModuleTable`, `InitGameState` (D0 = phase 0–4) | init/reset |
+| 0 | `InitModuleTable`, `InitGameState` (D0 = phase 0–4) | init/reset. The high byte of D0 appears to be the start choice (Mod1C start coordinates, Mod34 focus, Mod5C 4 = load screen, 5 = CD32 NVRAM save; tentative) |
 | 1 | `DispatchHotkey` | activate (hotkey pressed) |
 | 2 | `BroadcastModuleEvent` | event, D0 = event number |
 | 3 | `UpdateModules` | per-frame update |
 | 4 | `DrawModules` | per-frame draw |
-| 5 | `UpdateAllObjects` | update one object the module controls (object byte `+$5E` = module number) |
+| 5 | `UpdateAllObjects` | update one object the module controls (object byte `+$5E` = module number). Exception: `Hyperspace_Jump` calls Mod5C's slot 5 directly to pack a compact snapshot (`Files_PackJumpSnapshot`) |
+| 6 | `UpdateObjectDecisions` | per-second decision step for objects whose slot flag `$02` is set |
 | 7 | other modules, `jsr $20(a4)` | service entry point, D0 = command (for example `Hyperspace_Service`, `Comms_ShowMessage`) |
 | 8 | `SetActiveModule` | screen notification: D0 = 0, negative, or the module taking over |
 | 9 | `GetString` | string lookup for IDs `$8000 | n<<9 | index` |
@@ -130,7 +131,8 @@ The events on mask bit 1:
 | `3` | the game is (re)started |
 | `4` | a saved game has been loaded (Mod5C, after `$13`) |
 | `5` | the player docked |
-| `$0B` | an object moved into another reference frame (tentative) |
+| `$0B` | an object moved into another reference frame |
+| `$0E` | the player landed away from any starport (flight state `$64`; no receiver found) |
 | `$11` | cargo was jettisoned |
 | `$13` | the current system's objects are about to be replaced (before arrival or a load) |
 | `$14` | a mis-jump (Mod8C, D1 = outcome) |
@@ -155,12 +157,12 @@ Who reacts to what:
 
 | # | Module | Hotkey | Role |
 |---|---|---|---|
-| 0 | Mod0C | | System descriptions |
+| 0 | Mod0C | | Star-system generator: bodies, orbits, surface starports and orbital stations |
 | 1 | Mod14 | | Default object controller (slot 5: flight/orbit step, timers) |
 | 2 | Mod1C | F2 | Galaxy: star systems, galactic map; slot 7 = system at coordinates |
 | 3 | Mod24 | F1 | Cockpit and flight display |
 | 4 | Mod2C | | 3D view and the console panel |
-| 5 | Mod34 | (F2) | Navigation, autopilot |
+| 5 | Mod34 | (F2) | System map (orrery) with time controls; autopilot target selection |
 | 6 | Mod3C | | Per-system attributes: special-systems table, else bands by distance from a centre |
 | 7 | Mod44 | | Commodities (31) |
 | 8 | Mod4C | | Intro sequence |
@@ -169,7 +171,7 @@ Who reacts to what:
 | 11 | Mod64 | | NPC traffic: spawns ships on entering a system |
 | 12 | Mod6C | F4 | Comms, starport services (465 strings) |
 | 13 | Mod74 | | Portrait: a face built from bitmap parts chosen by a seed, for Mod6C's contacts |
-| 14 | Mod7C | F3 | Status screens, game over |
+| 14 | Mod7C | F3 | Status pages (equipment, profile, crew, cargo, contracts, missions, mining), contracts and ranks, game over |
 | 15 | Mod84 | | Law: crimes and fines |
 | 16 | Mod8C | `h` | Hyperspace: jump and arrival, fuel check and burn, the last three systems |
 | 17 | Mod94 | | Mining and prospecting |
@@ -248,7 +250,11 @@ that frame's colours into the hardware palette. The preferences offer 512 or 409
 Clickable regions are 5-word `Hotspot` records `{x1, y1, x2, y2, key}` in `HotspotList`, ended by a
 negative word. When the player clicks inside one, `GetKey` returns its key: codes `$80` and up for
 icons. Functions: `AddHotspots`, `AddDefaultHotspots`, `AddHotspotCentred`, `RemoveHotspot`,
-`ClearHotspots`.
+`ClearHotspots`. The list starts at `Globals+$38B2` (H4:39C6).
+
+The CD32 pad, mouse and joystick are read in the vertical-blank interrupt through `ReadJoyPort`
+(`PollJoyPort`) into `MouseY`, `MouseButtons`, `StickX`/`StickY`/`StickButtons`; the keys `,` `.` `A`
+`Z` and space work as a keyboard joystick. `KeyDownTable` (H4:408E) holds the keys held down.
 
 ## Objects
 
@@ -261,33 +267,35 @@ offset, and `GetObjectA0`/`GetObjectA1` turn a slot number into a pointer.
 | Bit | Value | Meaning |
 |---|---|---|
 | 0 | `$01` | Updated by `UpdateAllObjects` |
+| 1 | `$02` | Gets the per-second decision call (module slot 6) from `UpdateObjectDecisions` |
+| 2 | `$04` | Solid: only these are tested by `CheckCollisions` and `CastRay` |
+| 4 | `$10` | Can be a frame of reference |
 | 3 | `$08` | Drawn by `DrawAllObjects` |
 | 5 | `$20` | Temporary: freed by `ClearTemporaryObjects`, reused by `FindFreeObjectSlot` |
 | 6 | `$40` | Reset by `ResetObjectScreenPositions` |
 
-**Record fields read so far**
+**Record.** Slots 1–114 are `$11E` bytes apart; slot 0's record is 96 bytes. The layout read so far
+is the `Object` structure in `Tools/FrontierTypes.txt`, which the apply script turns into a Ghidra
+type: the decompiler shows `object->hull` instead of `*(short *)(A0 + 0xb8)` wherever a routine with a
+signature hands it an `Object *`. The main groups:
 
 | Offset | Field |
 |---|---|
-| `+$2C..+$43` | position: three 64-bit values (low longs at `$2C/$30/$34`, high at `$38/$3C/$40`) |
-| `+$44` | parent object slot (frame of reference) |
-| `+$5A` | model (table entry × 2) |
-| `+$5D` | own slot |
-| `+$5E` | controller module number |
-| `+$60/+$61` | update interval / countdown in frames |
-| `+$6E/+$70` | screen x/y |
-| `+$7E/+$82` | time stamp |
-| `+$8A..+$8E` | velocity |
-| `+$8C..+$90` | thrust, clamped by `+$92..+$9C` (from the ship data) |
-| `+$9E` | flags (long) |
-| `+$A7` | gun mounts |
-| `+$A8+n` | weapon type on mount *n* |
-| `+$AB+n` | missile pylons |
-| `+$B4/+$B6` | shields / maximum shields (`DamageObject` takes from shields first) |
-| `+$B8` | hull strength (hull mass × 4) |
-| `+$EA` | free capacity |
-| `+$EC/+$EE` | `-5` marks a wanted ship whose bounty is `+$EE`; the player is paid `+$EE` × 10 tenths |
-| `+$F2` | fuel in the drive (`BurnFuel` refills it from cargo hydrogen) |
+| `+$00` | orientation matrix, 3 × 3 words; `+$46` the matrix composed with the parent's |
+| `+$14`, `+$2C` | cached absolute and relative position, three 64-bit values each (low longs, then high longs) |
+| `+$44` | parent slot (frame of reference) |
+| `+$5A`, `+$5D`, `+$5E` | model × 2, own slot, controller module |
+| `+$62`..`+$6A` | velocity, three longs |
+| `+$72`.. | shape variables; `+$74` is the undercarriage for ships |
+| `+$76` | name/registration seed |
+| `+$86`..`+$8A`, `+$8C`..`+$90` | rotation rates, thrust (words) |
+| `+$9E`, `+$A2` | equipment fitted / damaged (bit list in the type) |
+| `+$A6`, `+$A8`, `+$AC` | drive, lasers per mount, missile pylons (8) |
+| `+$B4`..`+$B8` | shields, maximum shields, hull |
+| `+$D2`..`+$D4` | AI target, AI state, destination |
+| `+$EA`..`+$F2` | free capacity, kind, AI jump fuel, bounty, fuel |
+| `+$F6` | 20-character name (station name, message sender, text painted on the model) |
+| `+$118` | port flags: bit 4 starport, bit 5 surface port with a hangar, bit 6 open pad |
 
 **Routines:** `SpawnObject`, `FreeObject`, `CopyObject`, `ObjectMoveBy`, `ObjectIntegrateVelocity`,
 `SetObjectThrustClamped`, `ForEachObject`, `ForEachOnScreenObject`, `RemoveObject`, `DamageObject`,
@@ -302,10 +310,19 @@ in its own tables with `SetTables`; `SetDefaultTables` restores them.
 
 | Offset | Field |
 |---|---|
-| `+$0A/+$0C` | scale exponents |
+| `+$00`, `+$02`, `+$06` | offsets of the command list, the vertex list (4 bytes per vertex pair: type, x, y, z) and the normal list (4 bytes: vertex, nx, ny, nz) |
+| `+$04`, `+$08` | vertex cache bytes (32 per vertex), normal cache bytes |
+| `+$0A`, `+$0C` | scale exponent, depth-key shift |
+| `+$0E` | bounding radius |
+| `+$10` | distance exponent from which the model is not drawn |
+| `+$12` | far-away appearance: high byte bit 7 = small glow, low 12 bits = colour; high nibble also goes to object `+$118` |
+| `+$14` | distance exponent from which it is drawn only as a circle or glow |
 | `+$16/+$18` | size |
-| `+$1A` | offset to an optional flag byte |
+| `+$1A` | offset to the model's collision program |
 | `+$1C` | offset to the `ShipData` record, or 0 |
+
+`AuxModelTable` (`H5:116A0`) is a second table of 14 models, drawn by `DrawAuxModelVertexList` for
+the galactic map.
 
 **`ShipData` record**
 
@@ -374,7 +391,7 @@ also call with the operands in registers (`Shape_Line`, `Shape_Triangle`, …).
 | `09` | ThickLine | two vertices and a width: a polygon. When thin it is a line; seen end-on, a glowing disc. |
 | `0A` | Text | a string drawn in 3D through the interpreter: the signs and adverts in the `$4000` table |
 | `0B`, `0C` | LodSkip | skip by distance against a threshold scaled by the detail setting (skip size in the upper bits, 0 = end) |
-| `0D`/`1D` | Calc | variable = variable *op* operand: add, subtract, multiply, divide, shift right, shift left |
+| `0D`/`1D` | Calc | frame variable = A *op* B, 16 operations (0D the even ones, 1D the odd ones): add, subtract, multiply, divide, shifts, min, max, sine/cosine multiply, AND, an indexed object read. Variables 7 and up overlap the frame's eye, light and matrix fields |
 | `0E` | SubModel | renders another model at a vertex |
 | `0F` | Sound | sound effect, volume from distance |
 | `10` | Cylinder | two vertices, each with a radius and an axis normal: an open cylinder or cone outlined by two ellipses |
@@ -389,8 +406,8 @@ also call with the operands in registers (`Shape_Line`, `Shape_Triangle`, …).
 | `1A` | SelectColour | picks the base colour from seven inline words by a variable |
 | `1B` | SubModelVar | `0E` with the model number from a variable |
 | `1C` | SetAxes | working matrix = object matrix with axes permuted or negated |
-| `1E` | VertexBank | ≥ 0: moves the vertex base by a constant or variable count (animation frames). `-$7FF`: draws the bodies listed at object `+$7A` as a circle, orbit line and name (system map, tentative). Other negatives restore the saved axes. |
-| `1F` | Planet | one vertex and a radius: a sphere of curved multi-colour polygons, detail level from `H4:332` (planets, tentative) |
+| `1E` | VertexBank | ≥ 0: moves the vertex base by a constant or variable count (animation frames). `-$7FF` (word `$801E`, only in `AuxModelTable` model 2): draws the stars of a galactic-map sector from `GenerateSector`: a drop line, a disc coloured by star type (red `$D00` to blue-white `$BCE`) and the name when close. Other negatives restore the saved axes. |
+| `1F` | Planet | planets and stars (models 61–86, 195, 196): true horizon from distance and radius, the terminator about the light direction with twilight bands, atmosphere bands and the sky colour from inside, surface outlines and polar caps; depth clamped behind ships. Detail from `DetailShift` (`H4:332`). Stars (77–86) are flat-coloured with the glow bit |
 
 ### Render tree
 
@@ -515,13 +532,19 @@ index`, and `CurrentSystem` holds one.
   | Offset | Field |
   |---|---|
   | `+0` | system |
-  | `+4`, `+$B` | the two market factors (`MarketFactorA`/`B`, ×2 into `MarketPrice` and `MarketStock` as D0/D1) |
-  | `+5` | tech level, 0–255 (tentative) |
-  | `+6`, `+8` | shipyard sizes: 2n+1 ships of each of two kinds per starport |
+  | `+4` | population class 0–9 ("None registered" … "More than 10 Billion"); also market factor A |
+  | `+$B` | market factor B (`MarketFactorA`/`B`, ×2 into `MarketPrice` and `MarketStock` as D0/D1) |
+  | `+5` | tech level, 0–255. The equipment shop lists an item when it is at least the item's byte `+$B`; prices and berthing change at `$B3`, `$CC` and `$EE`; 0 means no system view; Mod0C's settlement thresholds use it |
+  | `+6`, `+8` | shipyard sizes: 2n+1 ships of each of two kinds per starport. `+6` also sets the pirate count in `Traffic_Populate`, `+8` the arriving and parked traders |
   | `+7` | law level |
-  | `+$A` | bits 6–7 jurisdiction (0 none, 1 Empire, 2 Federation); bits 0–5 unknown |
-  | `+$C` | the 31 market bytes |
+  | `+9` | returned in D6 by `SystemAttributes`; no caller uses it (unused in this build) |
+  | `+$A` | bits 6–7 jurisdiction (0 none, 1 Empire, 2 Federation); bits 0–5 government type 0–14 (string `$84C9`+n; economy is `$84BA`+n) |
+  | `+$C` | the 31 market bytes: bit 7 illegal, bit 3 export, bits 0–2 strength |
   | `+$2B` | military presence: low nibble Federal, high nibble Imperial. The stronger one sets how many military adverts the bulletin board gets, and which rank (`FederalRankPoints`/`ImperialRankPoints`) they look at. |
+  | `+$2C` | one-line summary, a Mod1C string ID ("Historic Federal capital. Administration and Tourism.") |
+  | `+$2E` | long description, a Mod0C string ID (`$801A` for Sol) |
+
+  Only `SystemAttributes` reads the record; callers that ask for the full profile pass D0 = 0.
 
 ## Hyperspace
 
@@ -531,7 +554,8 @@ index`, and `CurrentSystem` holds one.
 |---|---|
 | `1` | Can the ship jump distance D1? |
 | `2` | Burn the fuel for that jump |
-| `0` | Push the current system onto `SystemHistory` |
+| `0` | Enter a new system: push `CurrentSystem` onto `SystemHistory`, make D6 current and rebuild it (`Hyperspace_EnterSystem`) |
+| `3`, `4` | further commands, not yet read |
 | `-1` | Arrive |
 
 **Mis-jumps.** `Hyperspace_Jump` (Mod8C slot 1) mis-jumps about 1 time in 128, and always when a
@@ -540,34 +564,40 @@ index`, and `CurrentSystem` holds one.
 | Outcome | Chance | Effect |
 |---|---|---|
 | 2 | 11 in 16 | a message only |
-| 3 | 2 in 16 | the drive is destroyed (`DestroyDrive`); its tonnage, less 4 t, becomes cargo space |
+| 3 | 2 in 16 | the drive is destroyed (`DestroyDrive`): its tonnage less 4 t becomes Rubbish in the hold, and capacity and used tonnage grow alike, so free space does not change |
 | 4, 5 | 1 in 16 each | a message only |
 | 6 | 1 in 16 | the ship is lost |
 
 The range is `HyperdriveRangeTable[drive class]` / hull mass. The fuel is mass × distance / 20001 + 1
 tonnes: hydrogen (`FuelTonnes`) for civilian drives, `MilitaryFuelTonnes` for military ones, which
-also add to `RadioactivesTonnes`.
+also add to `RadioactivesTonnes`. An AI ship's fuel check reads its object `+$ED` instead.
+
+`Hyperspace_Jump` sets flight state `$08` and `FlightStateTimer`, and schedules event `$15` as the
+arrival. It saves `FinesOwed` for the jurisdiction it leaves in `FinesByJurisdiction` and reloads the
+one it arrives in. It also needs H4:3c8 >= 12,000,000 and H4:4e5 non-zero; neither is understood yet.
 
 ## Cockpit and starport
 
 **Player flight state.** `PlayerFlightState` drives Mod24's slots 3 and 5 through
-`Cockpit_FlightStates`. Some meanings are tentative:
+`Cockpit_FlightStates` (29 entries). Console status words `$8613`–`$8619` name several states.
+`FlightStateTimer` is shared by the timed states.
 
 | State | Meaning |
 |---|---|
 | `$00` | free flight |
-| `$48` → `$4C` | inside a starport's control zone, then leaving it (back to `$00` beyond 200 km) |
+| `$04` | autopilot ("Autopilot"): needs equipment bit 5 and a target; the Mod64 AI flies the ship (`Cockpit_PlayerTimers` calls Mod64 slot 6) until it reaches the bay |
+| `$08` | the whole hyperspace jump: `Cockpit_InHyperspace` counts the timer down, then `Cockpit_HyperspaceArrive` (arrival cloud, permit check, music) |
 | `$0C` | approaching a docking bay |
-| `$10` | docking |
-| `$14` | landing |
-| `$50` → `$54` | docked: event 5, then docked. A new game starts in `$54`. |
-| `$08` | jump started |
-| `$18`–`$40` | hyperspace tunnel stages |
-| `$44` | in hyperspace until `HyperspaceTimeLeft` runs out |
-| `$6C`/`$70` | just arrived, in space or at a surface port |
-| `$58` | the player's ship was destroyed |
-| `$5C` → `$60`, `$64` → `$68` | landed. Mod94 needs `$68` to drop a mining machine. |
-
+| `$10`, `$14` | held at the bay for `$70000` ticks, then docked (`Starport_Service` 4). `$10` is chosen for ports with `+$118` bit 5 (a surface hangar, tentative) and `$14` for the rest (orbital stations) |
+| `$18`–`$30` | carried into the bay: bay models `$122` (entrance), `$126` (lift or airlock) and `$120` (hangar), one stage per timer run, sound `$13` at alternate stages |
+| `$50` → `$54` | docked: event 5, then docked ("Docked"). A new game starts in `$54` (Mars) or `$60` |
+| `$34`–`$40` | the launch: the same bay sequence in reverse |
+| `$44` | last launch stage (`Cockpit_LaunchExit`): sounds `$22` and `$13`, then `$6C` (orbital) or `$70` (bit 5 port) |
+| `$6C`/`$70` | just launched, until the parent's `+$74` clears; then `$4C`/`$48` |
+| `$48` → `$4C` | take-off ("Take-Off") / inside a starport's control zone, then leaving it (back to `$00` beyond 200 km) |
+| `$58` | the player's ship was destroyed: the camera circles the wreck, then the main loop restarts |
+| `$5C` → `$60` | landed on an open pad (port `+$118` bit 6), "Landed" |
+| `$64` → `$68` | landed away from any port, "Landed (rough)": event `$0E`. Mod94 needs `$68` to drop a mining machine |
 
 **Mod24 (F1, cockpit)**
 
@@ -610,7 +640,7 @@ Flags:
 
 | Bit | Effect |
 |---|---|
-| 2 | A witness is needed. `Law_FindWitness` looks for the nearest station or police ship in range, which sees it with a chance that falls with distance. |
+| 2 | A witness is needed. `Law_FindWitness` always returns the nearest starport; a police ship only shortens the distance that decides whether the crime is seen, and the range grows with `SystemLawLevel`. In a system without a starport no crime is witnessed. |
 | 1 | The fine is announced: "… is not permitted here. Pay a $… fine", and "an extra" fine when one is already owed. |
 | 0 | The police are called, which starts the battle music. |
 
@@ -646,6 +676,11 @@ Mod94 runs the MB4 mining machine:
 - **Collecting.** Loading the hopper puts the ore in the hold. Picking the machine up
   (`Mining_UpdateMachine`) takes 30 t of capacity and sends event `$17`. Machines in the current
   system are respawned on event 2.
+- **Record.** `MiningMachines` holds `$34`-byte `MiningMachine` records (see `FrontierTypes.txt`):
+  system (0 = in the hold), hopper units, units left in the deposit, the position, the object slot,
+  the prospect result (string `$A202`+n) and the name of the body it stands on, which
+  `Mining_FindBodyCallback` matches against object `+$F6`. When every machine is back in the hold,
+  Mod94 clears its own event-mask byte and stops receiving events.
 
 ## Traffic
 
@@ -743,19 +778,41 @@ The click codes come from `Options_Hotspots`, and each flag is a byte toggled wi
 
 ## Sound
 
-The driver is in chip hunk 3. `SoundCommand` writes a sound or music number to the driver.
+The driver is in chip hunk 3. `VBlankServer` calls `Sound_VBlank` every vertical blank, which runs
+one tick of `Sound_Update` unless `SoundDriverBusy` is set.
 
 | Routine | Does |
 |---|---|
-| `PlaySoundEffect` | effect `$14` is the icon beep, gated by `OptIconBeeps` |
-| `PlaySoundEffectAt` | by distance |
-| `PlaySoundEffectVolume` | at a volume |
-| `PlayObjectSound` | sound from an object |
+| `PlaySoundEffect` | D0 = effect (1–39, `SoundEffectTable`); effect `$14` is the icon beep, gated by `OptIconBeeps` |
+| `PlaySoundEffectAt` | by distance 0–14 (`EffectDistanceVolume`) |
+| `PlaySoundEffectVolume` | at a volume 0–63 |
+| `StopSoundEffect` | stops the channel playing effect D0 |
+| `StopAllSoundEffects` | stops every effect; the music keeps playing |
+| `PlayObjectSound` | an engine-like sound from an object: four `ObjectSoundSlots` whose volume and period go straight to Paula; a slot fades after `$33` ticks without a refresh |
 | `PlayMusic` | D0 = track; negative = random from `MusicTracksEnabled` |
+| `FadeOutMusicUnlessContinuous` | sets `MusicFadingOut` unless continuous music is on; `VBlankServer` then raises `MusicAttenuation` and calls `Music_PlayNext` at silence |
+| `InitSound`, `StopMusic` | start-up; `StopMusic` plays the silent track 9 |
 
-`Music_UpdateChannel` (`H3:131E`, A0 = channel state, A2 = Paula channel registers) reads a word
-stream: words above `$64` are periods, and words `0`…`$3C` in steps of 4 index `Music_CommandTable`
-(16 long pointers to the command handlers).
+**Channels.** Eight channel records of `$44` bytes: four music records (`MusicChannels`, IDs 1–4) and
+four effect records (`EffectChannels`), one per Paula channel. All run through `Music_UpdateChannel`.
+While an effect owns a channel, the music record keeps running but writes to `MutedPaulaRegs`, a dummy
+register block. `Sound_QueueEffect` restarts an effect on its own channel if it is already playing,
+else takes a free channel (AUD3 first) or steals one.
+
+**The stream.** `Music_UpdateChannel` (A0 = channel record, A2 = Paula registers) reads words: above
+`$64` a note period, `0`…`$3C` in steps of 4 a command through `Music_CommandTable`:
+
+| Word | Command | Word | Command |
+|---|---|---|---|
+| `$00` | `Music_CmdHalt` (stay on this word) | `$20` | `Music_CmdRest` n ticks |
+| `$04` | `Music_CmdSetInstrument` (14-byte instrument: mode, start, length, loop) | `$24`, `$28` | `Music_CmdEndEffect` |
+| `$08` | `Music_CmdNextPattern` (a 0 entry loops the song) | `$2C`, `$30` | `Music_CmdFilterOn`/`Off` (the audio filter, CIA-A PRA bit 1) |
+| `$0C` | `Music_CmdSetEnvelope` (volume words to `$FF`) | `$34` | `Music_CmdSetMarker` (nothing reads it) |
+| `$10`, `$18` | `Music_CmdSlide`, `SlideOff` | `$38` | `Music_CmdLoop` count, loop, exit |
+| `$14`, `$1C` | `Music_CmdVibrato`, `VibratoOff` | `$3C` | `Music_CmdTrackEnd`: `MusicTrackEnded`, then `Music_PlayNext` |
+
+`MusicTrackTable` holds 10 tracks of four pattern-list pointers; track 9 is silence and track 10 fades
+in. `Music_StartFadeOut` (H3:6FE) is dead code: the game fades out through `MusicFadingOut` instead.
 
 ## The Ghidra project
 
@@ -800,11 +857,45 @@ saved by `Main`) and never return.
 (`hunk04_volatile_*`). The decompiler therefore does not cache it across a loop such as
 `WaitVBlank`. The custom chips and CIAs are volatile too.
 
-**Unreferenced code.** Twelve routines have no reference of any kind: no call, no table entry, no
-pointer in the image. They are named `Unref_H<hunk>_<offset>`, or `Mod0C_Unref_…` inside Mod0C, and
-carry a plate saying so. They may be dead, or reached by a computed jump not yet resolved. A
-speculative disassembly of every remaining non-zero undefined range finds no further routine, only
-three word tables.
+**Dead code.** Six routines are not reached at all. The search covered every relocated pointer and
+raw address in all hunks, PC-relative branches, `lea` and `pea` (8-, 16- and 32-bit), word-offset
+tables against every known table base, and fall-through. They carry a plate saying so:
+
+| Routine | What it would do |
+|---|---|
+| `Music_StartFadeOut` (H3:6FE) | the counterpart of `Music_StartFadeIn` |
+| `Unref_H5_1EE8C` | draws a masked 16-pixel image into the front buffer (a software pointer?) |
+| `Unref_H5_2AA4A` | a `WaitFrame` that allows one frame per vertical blank |
+| `Unref_H5_2B3A6` | the button half of `GetMouse` |
+| `Unref_H5_2BF12`, `Unref_H5_2C0A8` | debug prints of a decimal or hex number |
+
+Six others first looked unreferenced. Mod0C's body-class handlers (`SystemGen_Finish*`,
+`SystemGen_MakeWhiteDwarf`, ...) are called through a word table by `SystemGen_AddBody`'s
+`jsr (H7:C66,PC,A3.w)`, which is now in `JUMP_TABLES`. Every table-driven `jsr` gets a computed-call
+reference to each of its targets, so the dispatcher shows up among their callers. A speculative
+disassembly of every remaining non-zero undefined range finds no further routine, only three word
+tables.
+
+**Types and signatures.** `Tools/FrontierTypes.txt` defines the records read so far (`Object`,
+`ModelRecord`, `ShipData`, `Hotspot`, `Commodity`, `Contract`, `CrewMember`, `MiningMachine`) and
+register signatures for routines whose inputs and result are known (`GetObjectA0` returns an
+`Object *` in A0 from a slot in D0, `DrawText` takes the text in A0, and so on). The apply script
+builds the structures in category `/Frontier` before anything else and types the model headers, ship
+data, hotspot tables, commodity table, `Contracts` and `Crew` with them. The signatures become custom
+storage, while the calling convention stays as computed. Without a signature the decompiler only knows
+the stack-based prototype, so a routine that returns its result in A0, such as `GetObjectA0`, used to
+decompile to an empty body.
+
+**The labels file is authoritative for names.** A function whose current name appears nowhere in
+`FrontierLabels.txt` is renamed to the file's name for that address. A name the file gives at one
+address is removed from any other address where it sits as a plain label, so a label can move.
+
+**Table entries are routines and shared tails are not.** Every target of a word-offset table in
+`JUMP_TABLES` becomes a function even when Ghidra had already folded it into the body of the routine
+before it, so a fresh import and an old project end up with the same functions. In the other
+direction, a `FUN_` that only branches reach (never a `jsr`/`bsr`) is a tail that Ghidra's Shared
+Return Calls analysis split off. It is removed, and the branches into it become plain jumps again. A
+tail-call override whose target is no longer a function entry is cleared too.
 
 **Decompiler warnings that remain**, all explained:
 
@@ -814,6 +905,7 @@ three word tables.
 | Subroutine does not return | 8 | correct: paths into the two longjmp routines |
 | Switch is manually overridden | 6 | informational: the overrides above |
 | Removing unreachable block | `ShapeOp_1F_Planet` | real dead code: `move.b`, then `asl.w #6`, cannot set bit 15 |
+| Removing unreachable block | 7 `GenStringCase_*`, `Galaxy_SystemAt2` | the case entries fall through into one shared tail at H5:270e0, whose first instruction comes before them; the `Galaxy_SystemAt2` blocks (H12:1bea-1c20) have not been examined yet |
 | Removing unreachable block | `GenStringCase_28`/`29` | Ghidra's `divu`/`divs` p-code never sets V, so the overflow path after `bvs` looks dead (19 such sites carry a comment) |
 | Removing unreachable block | `Galaxy_SystemAt2` | correct for that entry, which fixes D0 = 2 |
 | Do nothing block with infinite loop | `Cockpit_SpawnPlayerShip`/`A0` | deliberate: `Cockpit_Hang` (`bra.b *`) when spawning fails |
@@ -831,6 +923,11 @@ swaps 8 bodies back and forth on every pass.
 
 ## Still open
 
-- Confirming that `1F` draws planets and that `1E -$7FF` is the system map.
-- Player flight states `$04`, `$5C`–`$68` and the tunnel stages.
-- Attribute record bytes `+9`, `+$2C`/`+$2E` and the low bits of `+$A`; confirming `+5` is tech level.
+- `Hyperspace_Service` commands 3 and 4, and `Hyperspace_Jump`'s two preconditions (H4:3C8 >= 12,000,000,
+  H4:4E5 non-zero).
+- Whether `$10`/`$14` are the surface-hangar and orbital bays as the port flags suggest, and what bit 6
+  of `+$118` means for `Law_Tick`.
+- Event `$0E` (landed away from a port) has no receiver that has been found.
+- `GlowSpanShapes` may start 8 records later than labelled (`SmallGlow` indexes from H5:218C4).
+- What the bay models `$120`, `$122` and `$126` look like, and what each of the 39 sound effects is.
+- The military/assassination mission record (`Missions`, `$2A` bytes) beyond its first byte.
