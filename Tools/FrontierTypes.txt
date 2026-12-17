@@ -7,12 +7,18 @@
 # (Object*), an array (u8[3]). A STRUCT may point at one defined later. This file is the only definition of the
 # /Frontier structures: the apply script builds them first and types the model, hotspot and commodity tables with them.
 #
+# ENUM <name> <size hex>  # description
+#   <value hex> <Name>  # comment
+# Named values; an enum is a type like any other (D0:SoundEffect:effect in a signature).
+#
 # DATA <label> <type>
 # Types the memory at a label of FrontierLabels.txt.
 #
 # SIGNATURE <function> <result> <argument> ...
 # <result> is void or <register>:<type>; an argument is <register>:<type>:<name> (the name gets the parameter's
-# leading underscore). 1-, 2- and 4-byte types fit a data or address register (D0b, D0w, D0). A signature is custom
+# leading underscore). 1-, 2- and 4-byte types fit a data or address register (D0b, D0w, D0).
+# A value spread over several registers joins them with '+', most significant (offset 0) first, each register
+# spelt with its size: D1+D0:u64, D0w+D1w+D2w:Vector16, D0+D1+D2+D3+D4+D5:Position64. A signature is custom
 # storage: give one only when the routine's inputs and its result are all known, because the decompiler then
 # trusts it over what it would infer.
 
@@ -90,21 +96,21 @@ STRUCT Object 0x11e  # object record
   0x11c u8 rayCountdown   # frames to the next CastRay
   0x11d u8 effectBits
 
-STRUCT ModelRecord 0x1e  # model header (A5 in DrawObject and RenderModel)
+STRUCT ModelRecord 0x1e  # model header (A5 in DrawObject and RenderModel). Only objects drawn by DrawObject need all of it; sub-models and the models drawn by DrawModelInViewSpace (bay models $120-$126, stars $B0) have a $10-byte header (vertexOffset = $10) and their +$10.. is vertex data
   0x00 s16 commandOffset  # command list
-  0x02 s16 vertexOffset   # vertex list (4 bytes per vertex pair), stored at frame -$D8
+  0x02 s16 vertexOffset   # vertex list (4 bytes per vertex pair), stored at frame -$D8; equals the header size ($1E or $10)
   0x04 u16 vertexCacheBytes  # 32 per vertex
   0x06 s16 normalOffset   # normal list (4 bytes per normal), stored at frame -$DC
   0x08 u16 normalCacheBytes
   0x0a s16 scaleExponent
   0x0c s16 depthShift     # second exponent: the depth-key shift
-  0x0e s16 radius         # bounding radius, << scaleExponent
+  0x0e s16 radius         # bounding radius, << scaleExponent (ShapeOp_0E culls sub-models with it)
   0x10 s16 cullDistance   # distance exponent from which the model is not drawn
   0x12 u16 farAppearance  # high byte bit 7 = small glow; low 12 bits = colour when far away; high nibble -> Object +$118
   0x14 s16 dotDistance    # distance exponent from which it is drawn only as a circle or glow
   0x16 s16 sizeX
   0x18 s16 sizeY
-  0x1a s16 collisionOffset  # offset to the model's collision program
+  0x1a s16 collisionOffset  # offset to the model's collision program, 0 if none
   0x1c s16 shipDataOffset   # offset to the ShipData record, 0 if none
 
 STRUCT ShipData 0x18  # ship statistics, as SpawnObject and the shipyard read them
@@ -177,12 +183,12 @@ SIGNATURE DrawObject         void        A6:Object*:object
 SIGNATURE GetModelData       A3:ModelRecord*  D0:u16:model
 
 # Sound
-SIGNATURE StopSoundEffect       void  D0:u16:effect
-SIGNATURE PlaySoundEffect       void  D0:u16:effect
-SIGNATURE PlaySoundEffectAt     void  D0:u16:effect  D1:u16:distance
-SIGNATURE PlaySoundEffectVolume void  D0:u16:effect  D1:u16:volume
-SIGNATURE PlayObjectSound       void  A0:Object*:object  D1:u16:volume
-SIGNATURE PlayMusic             void  D0:s16:track
+SIGNATURE StopSoundEffect       void  D0:SoundEffect:effect
+SIGNATURE PlaySoundEffect       void  D0:SoundEffect:effect
+SIGNATURE PlaySoundEffectAt     void  D0:SoundEffect:effect  D1:u16:distance
+SIGNATURE PlaySoundEffectVolume void  D0:SoundEffect:effect  D1:u16:volume
+SIGNATURE PlayObjectSound  void  A0:Object*:object  D0:ObjectSoundType:sample  D1:u16:volume  D2:u16:period   # D0 and D2 pass through to Sound_UpdateObjectSound; callers set both
+SIGNATURE PlayMusic             void  D0:MusicTrack:track
 
 # Text and maths
 SIGNATURE DrawText     void      A0:char*:text  D0:u16:colour  D1:s16:x  D2:s16:y
@@ -204,13 +210,357 @@ SIGNATURE AlignWithObject        void  A0:Object*:ship  A1:Object*:reference  D7
 SIGNATURE ApplyThrust            void  A0:Object*:ship  D7:u32:ticks
 SIGNATURE ApplyThrustCapped      void  A0:Object*:ship  D7:u32:ticks
 SIGNATURE ApplyGravity           void  A0:Object*:object  D7:s32:ticks
-SIGNATURE UpdateReferenceFrame   void  A0:Object*:object
+SIGNATURE UpdateReferenceFrame   void        A0:Object*:object  A4:u8*:area   # CHANGED: A4 added (btst (a4,d0.w) at H5:2d5d8, GetObjectA1)
 SIGNATURE DrawBackgroundStars    void  A3:Object*:camera
-SIGNATURE DrawAllObjectsWithEffects  void  A3:Object*:camera
-SIGNATURE ResetObjectCountdowns  void
+SIGNATURE DrawAllObjectsWithEffects  void    A3:Object*:camera  A4:u8*:area   # CHANGED: A4 added (SetupObjectLighting, btst (a4,d0.w) at H5:2d91e)
+SIGNATURE ResetObjectCountdowns  void        A4:u8*:area   # CHANGED: A4 added (falls into ForEachObject: move.b (a4,d0.w) at H5:2dbd2)
 SIGNATURE UpdateShipSystems      void  A0:Object*:ship  D1:u16:ticks
 SIGNATURE UpdateServiceWear      void  A0:Object*:ship  D1:u32:ticks
 SIGNATURE SetOrbitPosition       void  A1:Object*:body  D0:u16:tilt  D1:u32:phase  D6:u16:radius  D7:s16:radiusExponent
 SIGNATURE ObjectMoveByVelocity   void  A0:Object*:object  D2:u32:timeLo  D3:s32:timeHi
 SIGNATURE ActivateEcm            void  A0:Object*:ship
 SIGNATURE SpawnSmokePuff         void  D0:u32:xLo  D1:u32:yLo  D2:u32:zLo  D3:s32:xHi  D4:s32:yHi  D5:s32:zHi  D7:u8:flags
+
+# Values returned in several registers (joined storage, the first register holds offset 0).
+STRUCT Vector16 0x6  # three 1.15 or plain words
+  0x0 s16 x
+  0x2 s16 y
+  0x4 s16 z
+STRUCT Vector32 0xc  # three longs
+  0x0 s32 x
+  0x4 s32 y
+  0x8 s32 z
+STRUCT Position64 0x18  # 64-bit x/y/z as GetObjectAbsolutePosition leaves them: low longs in D0-D2, high in D3-D5
+  0x00 u32 xLo
+  0x04 u32 yLo
+  0x08 u32 zLo
+  0x0c s32 xHi
+  0x10 s32 yHi
+  0x14 s32 zHi
+
+# Register signatures checked against the disassembly (third pass: renderer, engine, sound, modules).
+SIGNATURE AllocDynamicColourD6  D6:u16  D6:u16:colour   # A5, A0, D0 scratch; D6 = slot, 0 when the list is full; callers store D6.w
+SIGNATURE MeasureColourBox  void  A4:u16*:box  A1:u32*:colours   # box +0 = first (byte offset into A1), +2 = count; writes min/max +4..+$E, extents +$10..+$16
+SIGNATURE PlotGlyphColour0  D1:u16  D0:u8:glyph  D1:u16:x  A2:u8*:font  A3:u8*:row   # D0 = char-$20 (andi #$FF); returns x advanced by the glyph width (byte 9); DrawText's loop tests D1 after
+SIGNATURE DrawTextAtA0  void  A0:u8*:text   # bytes x/2, y, then the string; A6 is Globals here (pen routine at Globals+0)
+SIGNATURE DrawTriangle  void  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  D4:s16:x2  D5:s16:y2  A0:u16:colour   # A0.w = ColourPenTable offset; clobbers A5/A6
+SIGNATURE DrawQuad  void  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  D4:s16:x2  D5:s16:y2  D6:s16:x3  D7:s16:y3  A0:u16:colour   # A0.w = ColourPenTable offset
+SIGNATURE DrawDisc  void  D0:s16:x  D1:s16:y  D2:s16:radius  A0:u16:colour   # A0.w = ColourPenTable offset; radius < 6 -> small-disc code at H5:1E1B0 (same inputs)
+SIGNATURE DrawLineSpans  void  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  A0:u16:colour   # A0.w = ColourPenTable offset; clobbers A5/A6
+SIGNATURE DrawLineSpansPen  A6:u8*  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  A0:u32*:penTable  A1:u16*:pixelMasks   # A1 is read by the pen routines; DrawCurve keeps the returned row pointer A6 for its next DrawLineSpansDelta
+SIGNATURE DrawLineSpansDelta  A6:u8*  D2:s16:dx  D3:s16:dy  D4:s16:x  A6:u8*:row  A0:u32*:penTable  A1:u16*:pixelMasks   # returns the row pointer at the end point (DrawCurve relies on it; D4 is also advanced but DrawCurve reloads it)
+SIGNATURE DrawCurve  void  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  D4:s16:x2  D5:s16:y2  D6:s16:x3  D7:s16:y3  A0:u16:colour   # A0.w = ColourPenTable offset
+SIGNATURE DrawBitmap  void  D0:s16:x  D1:s16:y  A0:u16*:bitmap
+SIGNATURE Unref_H5_1EE8C  void  D0:s16:x  D1:s16:y  A0:u16*:image   # A0 = height word, then mask/data word pairs per row
+SIGNATURE GetPixelMaskTable  A1:u16*
+SIGNATURE GetPenTable  A0:u32*  A0:u16:colour   # also returns A1 = PixelMaskTable; no callers, A0 chosen as the main result
+SIGNATURE ScreenRowAddress  A6:u8*  D0:u16:row   # D0 is clobbered (row * 8)
+SIGNATURE ToggleComplexColour  void  A6:u8*:edgeBuffer  D0:u16:row  D1:u16:colourBits   # A6 = the complex-polygon buffer on the stack (set up at H5:1F030)
+SIGNATURE AddComplexEdge  void  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  A0:u16:colour  A6:u8*:edgeBuffer
+SIGNATURE ScaleVectorToLength D3+D4+D5:Vector32 D3:s32:x D4:s32:y D5:s32:z D6:u32:length  # result vector in D3-D5 (three registers, not expressible as one)
+SIGNATURE ScaleVectorToLengthSq D3+D4+D5:Vector32 D0:u32:lengthSq D3:s32:x D4:s32:y D5:s32:z D6:u32:length  # second entry (FUN_015284c8 calls it); result vector in D3-D5
+SIGNATURE SqrtFloat32  D0:u16  D0:u32:mantissa  D1:s16:exponent   # also returns D1 = exponent; callers (ShapeOp_1F_Planet H5:25F0E..) store both
+SIGNATURE MatrixMulVector D0+D1+D2:Vector32 A0:s16*:matrix D3:s16:x D4:s16:y D5:s16:z  # result vector in D0-D2 (s32 each); A0 is left advanced by 18
+SIGNATURE MatrixFromAngles  void  D0:u16:angleA  D1:u16:angleB  A1:s16*:matrix
+SIGNATURE SurfaceMatrixFromAngles  void  D0:u16:angleA  D1:u16:angleB  A1:s16*:matrix
+SIGNATURE UnitVectorFromAngles D0w+D1w+D2w:Vector16 D0:u16:angleA D1:u16:angleB  # result vector in D0-D2 (1.15 words); A0 left = SineTable
+SIGNATURE ProjectCircleBeziers  D0:u32  D0:s32:x  D1:s32:y  D2:s32:z  D3:s16:normalX  D4:s16:normalY  D5:s16:normalZ  D6:s16:radius   # writes the control points into the caller's $68-byte stack buffer; D0 = 1, or 0 via ProjectPointClamped's return-address pop (callers beq)
+SIGNATURE ProjectPointClamped  D0:s16  D0:s32:x  D1:s32:y  D2:s32:z   # also returns D1 = screen y; z <= 0 pops its return address (non-local exit) with D0 = 0
+SIGNATURE ProjectCylinderEnd  D0:u32  D0:s32:x  D1:s32:y  D2:s32:z  D3:s16:axisX  D4:s16:axisY  D5:s16:axisZ  D6:s16:radius   # writes into the caller's $68-byte stack buffer (+$3C = radius); D0 as ProjectCircleBeziers
+SIGNATURE RotateAxisPair  void  D7:u16:angle  A0:s16*:axisA  A1:s16*:axisB   # A2 clobbered (SineTable)
+SIGNATURE InsertRenderNode  A1:u8*  D4:u32:depthKey  A1:u8*:node   # returns node + $C (payload); callers use A1 straight after
+SIGNATURE DrawGlowSpanShape  void  D0:s16:x  D3:s16:y  A0:u32*:penTable  A1:u16*:pixelMasks  A5:s8*:shape   # also the fall-through tail of RenderNode_SmallGlow (same registers set there)
+SIGNATURE UpdateObjectFrameMatrix  void  A0:Object*:object
+SIGNATURE GetObjectAbsolutePosition D0+D1+D2+D3+D4+D5:Position64 A0:Object*:object  # result D0-D5 (64-bit x/y/z, low longs D0-D2, high D3-D5): six registers
+SIGNATURE GetObjectAbsolutePositionD6 D0+D1+D2+D3+D4+D5:Position64 D6:u8:frame A0:Object*:object  # second entry, D6 = FrameCounter byte; result D0-D5
+SIGNATURE GetObjectRelativePositionA4 D0+D1+D2+D3+D4+D5:Position64 A4:Object*:object A3:Object*:camera  # result D0-D5; A0 left = A4
+SIGNATURE GetObjectRelativePosition D0+D1+D2+D3+D4+D5:Position64 A0:Object*:object A3:Object*:camera  # result D0-D5
+SIGNATURE DrawModelInViewSpace  void  A6:u8*:record   # Object-shaped record: matrix +0, view position longs +$14/+$18/+$1C, model +$5A
+SIGNATURE DrawAuxModelVertexList  void  A6:u8*:record  A2:u8*:vertexList   # record +$5A = AuxModelTable entry, +$7A = vertex count (D0 = count * 64 is computed here)
+SIGNATURE IsModelOffScreen  void  A5:ModelRecord*:model  A6:u8*:frame   # result is the Z flag (set = visible); D0 is 0 only on the visible path, the behind path leaves D0 = view x
+SIGNATURE IsSphereOffScreen  void  D0:s32:x  D1:s32:y  D2:s32:z  D3:s32:radius   # result is the Z flag as above, not D0
+SIGNATURE ClearModelVertexCache  void  A5:ModelRecord*:model  A4:u8*:cache
+SIGNATURE ClearVertexCache  void  D0:u16:cacheBytes  A4:u8*:cache
+SIGNATURE ClipCodeX  D7:u8  D6:s16:x  D7:u8:code   # ORs one bit into D7 on every path
+SIGNATURE Planet_AddCurveEdge  A1:u16*  D0:s16:x0  D1:s16:y0  D2:s16:x1  D3:s16:y1  D4:s16:x2  D5:s16:y2  D6:s16:x3  D7:s16:y3  A1:u16*:edgeList   # appends 20 bytes at A1 and returns it advanced
+SIGNATURE Planet_ProjectSurfacePoint  D3:s16  D0:s16:dirX  D1:s16:dirY  D2:s16:dirZ  A3:u8*:planet   # D0-D2 preserved; also returns D4/D5 = screen x/y (H5:26F74 stores D0-D5); callers test D3.w sign
+SIGNATURE FormatNumber1dp  A0:char*  D0:s32:value  A0:char*:buffer   # returns A0 past the terminator (caller does subq #1,A0)
+SIGNATURE FormatNumber2dp  A0:char*  D0:s32:value  A0:char*:buffer   # as FormatNumber1dp
+SIGNATURE WrapStringToWidth      void        A0:char*:text  D7:s16:widthPixels   # D2 = D7 per line, sub.w/bpl
+SIGNATURE CheckCollisions        D0:u8       A0:Object*:object  A4:u8*:area   # D0.b = hit flags ($3E2E|$3E2F); also D1.b first slot hit, D2 = $3E3C, A1 = $3E38, D3 = $3E34&$1F. Callers use D0 (btst) and D1/D2
+SIGNATURE CollideObjects         D0:u8       A0:Object*:mover  A1:Object*:other  D0:u32:dxLo  D1:u32:dyLo  D2:u32:dzLo  D3:s32:dxHi  D4:s32:dyHi  D5:s32:dzHi   # every rts sets D0 (flags or 0); CheckCollisions tests bit 1 after the parent call
+SIGNATURE CollideWithModelHull   D0:s32      A0:Object*:mover  A1:Object*:object  D0:s32:x  D1:s32:y  D2:s32:z  D7:u32:radius   # -1 hit (D1 = hull flags), 0/1 clear; CollideObjects branches bmi/beq on it. A0 read at H5:28a86 (+$45/+$44)
+SIGNATURE HullFaceDistance       D4:s32      D0:u16:face  D7:s32:radius  A4:u8*:hullFrame   # A4 = CollideWithModelHull's stack frame; callers only test Z (set iff D4 = 0)
+SIGNATURE SwapMatrixAxesYZ       void        A0:s16*:matrix
+SIGNATURE TransposeMatrix        void        A0:s16*:matrix
+SIGNATURE CastRay                D0:s8       A0:Object*:source  A4:u8*:area  D0:s32:startX  D1:s32:startY  D2:s32:startZ  D3:s16:dirX  D4:s16:dirY  D5:s16:dirZ  D6:u8:ignoreSlot  D7:u32:maxDistanceLo  A3:u32:maxDistanceHi  A2:u16:flags   # D0-D2 sign-extended by bfexts; callers bpl on D0; also D1.b slot hit, D2/D3 distance, A1 object
+SIGNATURE RayHitSphereNormal D0w+D1w+D2w:Vector16 D0:s16:dirX D1:s16:dirY D2:s16:dirZ  # result is the vector D0-D2 (no single register)
+SIGNATURE RayTestObject          void        A1:Object*:object  A3:s16*:direction  D0:u32:startXLo  D1:u32:startYLo  D2:u32:startZLo  D3:s32:startXHi  D4:s32:startYHi  D5:s32:startZHi   # results go to Globals ($3EB4/$3EB8/$3F14)
+SIGNATURE RayPlaneIntersect      D0:s16      D0:u16:face  A4:u8*:rayFrame   # both rts set D0 (quotient or +-$7FFF); callers also read D4 and D1-D3
+SIGNATURE SetPalette             void        A0:u16*:colours
+SIGNATURE SetConsolePalette      void        D0:u32:colours01  D1:u32:colours23  D2:u32:colours45  D3:u32:colours67  D4:u32:colours89  D5:u32:colours1011  D6:u32:colours1213  D7:u32:colours1415   # two colour words per register
+SIGNATURE GetKey                 D0:u8
+SIGNATURE GetHeldKey             D0:u8       # D1.w = HeldKeyTime as a second result
+SIGNATURE VBlankServer           void        # loads A6 = Globals itself; returns D0 restored, Z set by moveq #0
+SIGNATURE InputHandler           D0:u32      A0:u8*:events   # returns the chain for input.device: 0 (consumed) or A0
+SIGNATURE CreateIoRequest        D0:u32      A0:u8*:replyPort   # D0 = request (0 on failure), A0 = the same; D0 is loaded with $30 inside, not an input
+SIGNATURE GetMouse               D0:s16      # D0 = x; D1 = y, D2 = buttons are further results callers use
+SIGNATURE UpdatePointer          void        D0:s16:dx  D1:s16:dy  D2:u8:buttons  D3:u16:port   # reached by bra from PollJoyPort
+SIGNATURE PollJoyPort            void        D0:u32:port   # D0 goes to lowlevel ReadJoyPort (indirect call) and is popped into D3
+SIGNATURE AddHotspotSquare       void        D0:s16:x  D1:s16:y  D2:s16:halfSize  D3:u16:key
+SIGNATURE AddHotspotCentred      void        D0:s16:x  D1:s16:y  D2:s16:halfWidth  D3:u16:key  D4:s16:halfHeight
+SIGNATURE SetCopperBitplanes     void        A0:u16*:copperList  D0:u32:screen
+SIGNATURE FormatNumberForDraw    A0:char*    D0:s32:value  D1:u16:x  D2:u8:y   # A0 = Globals+$3DB8 set inside; returns A0 past the zero (Unref_H5_2BF12 uses it)
+SIGNATURE FormatNumber           A0:char*    A0:char*:text  D0:s32:value   # returns A0 past the terminating zero; callers write -1(A0)
+SIGNATURE FormatNumberPadded     A0:char*    A0:char*:text  D0:s32:value  D1:u16:minDigits   # D1 = 1..3 (cmp.w); returns A0 past the zero
+SIGNATURE ParseNumber            D0:s32      A0:char*:text   # no callers found (A5_029A unreferenced); D0 is its only product, A0 ends past the first non-digit
+SIGNATURE OrthonormalizeMatrix   void        A0:s16*:matrix
+SIGNATURE RotationStepForAngle   D1:s16      D1:s16:angle   # D0 = k is the second result; callers use D1 at once (sub.w d1,$86(a0))
+SIGNATURE RelativePosition64 D0+D1+D2+D3+D4+D5:Position64 A0:Object*:origin A1:Object*:object  # result is D0-D5 (64-bit vector), A0 kept
+SIGNATURE TargetVectorWords D0w+D1w+D2w:Vector16 A0:Object*:ship A1:Object*:target A4:u8*:area  # result is D0-D2 + shift D7; A4 read by GetObjectA0 at H5:2cae8
+SIGNATURE ObjectVelocity D0+D1+D2:Vector32 A1:Object*:object  # result is D0-D2
+SIGNATURE SteerToTarget          D7:s16      A0:Object*:ship  A1:Object*:target  A4:u8*:area  D7:s16:approachExponent   # D7 in: pushed at H5:2cdea, added back at H5:2ce2c; D7 out = distance exponent on all 3 rts (Traffic_CheckFrame tests it); D0-D2 also returned
+SIGNATURE ThrottleToSpeed D0+D1+D2:Vector32 A0:Object*:ship D6:s32:speed  # result is D0-D2 (D7 comes from NormalizeVector32, not an input)
+SIGNATURE SetupObjectLighting    D0:u16      A3:Object*:camera  A4:u8*:area   # D0 = GameTimeLo >> 10; both callers push it
+SIGNATURE UpdateAllObjects       void        A4:u8*:area  D2:u32:timeLo  D3:s32:timeHi   # D2/D3 pushed and reloaded for every slot-5 call (callers pass GameTimeLo/Hi)
+SIGNATURE UpdateObjectDecisions  void        A4:u8*:area  D1:u32:seconds   # D1 pushed and reloaded for every slot-6 call
+SIGNATURE SetObjectSlotFlags     void        A0:Object*:object  D0:u8:flags
+SIGNATURE SpawnObject            A1:Object*  A0:Object*:template  D0:u8:slotFlags  D1:u16:model   # D1 read back from the movem save (move.l (a7),d3 at H5:2ddb0; 0 keeps the template's model); D0 = slot, Z set on failure (callers beq)
+SIGNATURE InitObjectSlots        void        A4:u8*:area
+SIGNATURE DamageObject           void        A1:Object*:target  D0:u16:damage  D7:u8:attackerSlot   # D0 = 1/0 on return but no caller reads it
+SIGNATURE BreakRandomEquipment   void        A1:Object*:ship   # D1 (name id) and Z are set only when a bit was moved, so no result
+SIGNATURE Music_UpdateChannel      void  A0:u8*:channel  A2:u16*:paula  D1:u16:dmaconSet  D5:u16:dmaconClear   # callers: D1 = $82xx (or 0 when muted) written to DMACON when a note starts, D5 = channel bit (or 0) written to DMACON on the release step
+SIGNATURE Music_StartFadeOut       void  D0:u16:ticksPerStep
+SIGNATURE Music_StartFadeIn        void  D0:u16:ticksPerStep
+SIGNATURE Sound_QueueEffect        void  D1:s16:volume   # effect number in H3:0 (SoundEffectRequest), not a register; D0 is overwritten before any read
+SIGNATURE Sound_UpdateObjectSound  void  D0:ObjectSoundType:sampleId  D1:s16:volume  D2:u16:period  D3:u16:key  A0:Object*:object   # A0 is only stored, into the slot's sample field (+$A), on the refresh path (key already in a slot); the claim path loads A0 with the sample itself
+SIGNATURE Sound_ClaimObjectSlot    void  A1:u8*:slot  A0:u8*:sample  D0:u16:sampleId  D1:s16:volume  D2:u16:period  D3:u16:key   # falls into Sound_FillObjectSlot
+SIGNATURE Sound_FillObjectSlot     void  A1:u8*:slot  A0:u8*:sample  D0:u16:sampleId  D1:s16:volume  D2:u16:period  D3:u16:key
+SIGNATURE Sound_RefreshObjectSlot  void  A1:u8*:slot   # falls into Sound_ApplyObjectSlot with A0 = A1
+SIGNATURE Sound_ApplyObjectSlot    void  A0:u8*:slot
+SIGNATURE Sound_EndObjectSound     void  D0:u16:channel
+SIGNATURE SetTables                void  A0:u32*:modelTable  A1:u16*:stringTable   # long offsets per model; word offsets per string (GetString)
+SIGNATURE AllocDynamicColour       D0:u16  D0:u16:colour
+SIGNATURE FireWeapon               void  A0:Object*:ship  D0:s8:mount   # ext.w D0
+SIGNATURE LaunchMissile            void  A0:Object*:ship  D0:u16:pylon  D7:u8:target   # D7 -> missile +$D2; success sets D0 = -1, failure returns with Z set but D0 not set on every path, so void
+SIGNATURE Mul64By32x8 D1+D0:u64 D2:u32:valueLo D3:u32:valueHi D4:u32:factor  # 64-bit result: high long in D1
+SIGNATURE EnergyBombHitObject      void  A0:Object*:object  A1:Object*:bomber
+SIGNATURE ComputeWeaponDamage      D0:u32  A0:Object*:ship   # also returns D7 = the ship's slot, which FireWeapon passes to DamageObject with D0
+SIGNATURE RandomRangeSeeded        D0:u16  D0:u16:range  D1:u32:seed  D2:u32:seedStep   # D1/D2 updated in place; Z set when the result is 0
+SIGNATURE TimeDeltaTimesRate D1+D0:u64 D0:u32:stampLo D1:s32:stampHi D2:u32:nowLo D3:s32:nowHi D4:u32:rate  # 64-bit result: high long in D1
+SIGNATURE SystemAttributes         D0:u8  D0:u8:mode  D1:u32:system   # D0 is set in every mode; D1-D7 and A0 are further results that differ by mode
+SIGNATURE ObjectFlight_Update      void  A0:Object*:object  D2:u32:timeLo  D3:s32:timeHi   # new time stamp, stored in +$7E/+$82
+SIGNATURE SystemGen_AddSurfaceStarports  void  A0:u8*:body  D1:u16:countScale  D2:u16:level  D3:u16:modelGroup   # D2 is read back from the stack (movem (A7),D4-D5) and with D3 picks the model from SystemGen_StarportModels
+SIGNATURE SystemGen_AddOrbitalStation    void  A0:u8*:body  D0:u16:kind   # falls into SystemGen_NameBody with D0 = 7
+SIGNATURE SystemGen_NameBody       void  A0:u8*:body  D0:u16:kind
+SIGNATURE Portrait_DrawPart        void  A0:u16:offset  A1:u8*:parts
+SIGNATURE Starport_AssignBay       void  A1:Object*:starport  D0:u8:slot   # returns the approach vector in D0-D2 (D3-D5 their signs), D6 = -1 if newly assigned, D7 = bay; D0 is not set when no bay is free
+SIGNATURE Starport_TakeClearance   void  A1:Object*:starport  D0:u8:slot   # result is the Z flag; D1 = 0 only when refused
+SIGNATURE Missions_PickSystem      D0:u8   # population class (SystemAttributes mode 1); 0 with Z set when Galaxy_SystemAt finds no system; D1 = the system
+SIGNATURE Starport_PickShipModel   D1:u16  D4:u32:seed  D5:u16:kind   # D4 read only for kind 12; D0 = the random word (AddShipForSale stores it after the model)
+SIGNATURE AddShipForSale           void  A0:u8*:starport  A1:u16*:list  D5:u16:kind   # A0 = starport record ($1DA bytes, count at +$1D8), A1 = list cursor, advanced
+SIGNATURE MarketPrice              D5:s16  A2:Commodity*:commodity  D0:u16:systemFactor0  D1:u16:systemFactor1  D3:u16:strengthIndex  D4:u8:marketByte   # D0/D1/D3 are byte offsets into word tables
+SIGNATURE Names_Generate           void  D0:u16:kind  D1:u32:seed  A0:char*:buffer
+SIGNATURE Names_GetString          A0:char*  D0:u16:index  A0:char*:buffer   # A0 returned past the terminator; Names_Generate writes at -1(A0)
+SIGNATURE Cockpit_SpawnPlayerShip  void  D1:u16:model  D7:u16:nameSeed   # falls into Cockpit_SpawnPlayerShipA0
+SIGNATURE Cockpit_SpawnPlayerShipA0  void  A0:Object*:template  D1:u16:model  D7:u16:nameSeed   # +$76 = D7 * $4A0D
+SIGNATURE Cockpit_PlayerTimers     void  A0:Object*:ship  D1:u32:ticks   # sub.w here; UpdateServiceWear reads D1 as a long
+SIGNATURE Cockpit_LeaveBay         void
+SIGNATURE Cockpit_BaySequenceStep  D5:s32  D0:u8:state   # falls into Cockpit_BaySequenceStepD1
+SIGNATURE Cockpit_BaySequenceStepD1  D5:s32  D0:u8:state  D1:u32:reload   # D5 = timer left (0 once it expires); pops the caller's return address when the cockpit screen is not shown
+SIGNATURE SetMatrixIdentity        void  A0:s16*:matrix
+SIGNATURE ScaleMatrixWords99       void  A1:s16*:matrix   # A1 advanced by 18
+SIGNATURE PackSaveGame             D1:u32  A4:u8*:buffer
+SIGNATURE UnpackSaveGame           D0:s32  A4:u8*:buffer  D1:u32:length   # -1 ok, 0 bad magic or checksum; A4 left advanced by 2
+SIGNATURE LoadFile                 D0:s32  A0:char*:name  A4:u8*:buffer  D0:u32:length   # -1 ok, 0 failed; the length is D0 (moved to D7 inside)
+SIGNATURE BuildFilePath            D1:u32  A0:char*:name  A2:char*:buffer   # D1 = address of the path (A2 on entry), for dos.library Open
+SIGNATURE Files_SetLastFile            void  A0:char*:name  D0:u16:code  D1:u32:length   # D0 meaning unknown (0 when saving)
+SIGNATURE PackCompactSave          D1:u32  A4:u8*:buffer
+SIGNATURE Files_AddEntry           void  D0:u16:field0  D1:u32:field2  A0:char*:name   # entry +0 word, +2 long, +6 name
+SIGNATURE Options_Init             void  D0:u16:phase
+SIGNATURE Traffic_RequestDocking   void  A0:Object*:ship  A1:Object*:starport
+SIGNATURE Traffic_PickStarport     D0:s16   # -1 found (A0 = starport object, A2 = its starport record), 0 none (Z set)
+SIGNATURE Traffic_PlaceRandomlyNear  void  A0:Object*:ship
+SIGNATURE Starport_DrawPage        void  D0:u16:page
+SIGNATURE Comms_AddMenuItem        void  D0:u16:stringId  D1:u32:arg1  D2:u32:arg2  D3:u32:arg3  D4:u32:arg4  D5:u16:argHigh  A0:u32:argA2   # stored as {D5:D0, D1-D4, A0}; Comms_SelectMenuItem reloads them as D0-D4/A2 for the action
+SIGNATURE Comms_ShowText           void  D0:u16:stringId  D1:u32:param1  D2:u32:param2  D3:u32:param3  A2:u32:paramA2  A3:u32:paramA3   # string codes {3018}-{301C} read D1, D2, D3, A2, A3
+SIGNATURE Comms_RestoreConsole     void  D2:u8:altPalette   # D2 passes through to Console_SetPanel, which stores it at Globals+$38D (palette choice)
+SIGNATURE Comms_SelectMenuItem     void  D0:u16:row
+SIGNATURE Comms_PermitBitForSystem D0:u16  D1:u32:system   # Z set when D1 is one of the three
+SIGNATURE Comms_ShowAdvertReply    void  A1:u32*:text  A3:u16:replyText   # D2 = (A1); string $9916 uses only {3019} (D2) and {301C} (A3)
+SIGNATURE Shipyard_SetupShipView   void  D0:u16:model
+SIGNATURE Comms_DrawPortrait       void
+SIGNATURE Status_ShowPage          void  D0:u8:page
+SIGNATURE Status_PostMessage       void  D0:u16:stringId  D1:u32:param1  D2:u32:param2  D3:u32:param3  A0:u32:paramA2  A2:u32:paramA3   # D7 = -1: the message is drawn with A0 as its A2 code parameter and A2 as its A3
+SIGNATURE LegalStatusString        D1:u16  D0:u32:points
+SIGNATURE Contract_SendHitShip     void  D7:u16:kind  A2:u32:contract   # Traffic_SpawnShip kinds 2-4; A2 -> the ship's +$EE (tentative: the contract record)
+SIGNATURE AdjustFederalRank        void  D0:s16:change  D4:s16:awardBit   # result only in the flags (D3 tested, then restored)
+SIGNATURE Contract_AdjustRank      D2:u16  D0:s16:change  D2:u16:points  D3:u16:rankNames  D6:u16:sender  D7:u16:sound   # D3 also returned: +1 promoted, -1 demoted, 0; the message takes D3 bit 0 as its icon choice and D7 as its sound
+SIGNATURE AwardMedal               void  D3:u16:rankNames  D4:s16:awardBit  D6:u16:sender  D7:u16:sound   # D3 only reaches the message (bit 0 picks the icon: $9C4A Federal, $9C57 Imperial)
+SIGNATURE Hyperspace_EnterSystem   void   # no register input: the new system comes from Galaxy_SystemAt D0=0 (D6 = Globals+$424)
+SIGNATURE Hyperspace_PlaceShip     void  A0:Object*:ship  D6:u16:radius  D7:s16:radiusExponent
+SIGNATURE DestroyDrive             D0:u16  A0:Object*:ship   # D0 = $98B0, posted by the caller
+SIGNATURE Law_FindWitness          A1:Object*  D5:s16:range
+SIGNATURE Law_CommitCrime          void  D0:u16:crime  A1:Object*:victim   # A1 replaced by Law_FindWitness for crimes whose CrimeTable flags have bit 2
+SIGNATURE Law_LaunchPolice         void  D0:u8:aiState  D7:u16:approach  A1:Object*:starport   # D7 = approach point for Starport_Service D1=9; then Traffic_SpawnShip kind 5
+SIGNATURE Contract_BaseLaunchShip  void  A0:Object*:installation
+SIGNATURE Mining_TakeCarriedMachine  void   # D0 = -1/0 but the only caller ignores it
+SIGNATURE Mining_FindCarriedMachine  D0:s32   # -1 found (A0 = record, D7 = index), 0 none
+SIGNATURE Mining_FindMachineBySlot   D0:s32  D0:u8:slot   # -1 found (A1 = record), 0 none
+SIGNATURE Galaxy_SystemAt2         D0:s32  D1:u32:system   # distance, -1 if no such system; also D1-D3 = coordinates, D6 = system descriptor word, D7 = index (Galaxy_Event uses them)
+SIGNATURE GalaxyDensity            D0:u16  D0:u16:sectorX  D1:u16:sectorY  D2:s16:zoom
+SIGNATURE GalaxyDensityAtZoom      D0:u16  D0:u16:sectorX  D1:u16:sectorY   # falls into GalaxyDensity
+SIGNATURE Galaxy_UnpackSystemCoords  D0:u32  A1:u8*:coords   # D0 = X; also D1 = Y, D2 = depth; A1 advanced by 3
+SIGNATURE Galaxy_RestoreConsole    void  D2:u8:altPalette   # D2 passes through to Console_SetPanel
+SIGNATURE Galaxy_RestoreConsoleAndIcon  void  D2:u8:altPalette   # enters Galaxy_ClearConsoleAndIcon at H12:1ecc with D0 = 0
+SIGNATURE Galaxy_ClearConsoleAndIcon  void
+SIGNATURE Galaxy_DrawConsoleIconA0 void  A0:u16*:bitmap   # falls into Galaxy_DrawConsoleIconD0
+SIGNATURE Galaxy_DrawConsoleIconD0 void  A0:u16*:bitmap  D0:s16:x
+SIGNATURE Galaxy_SystemName        void  A0:char*:buffer  D0:u16:stringOffset  D3:u16:sectorX  D4:u16:sectorY  D5:u16:index   # D0 is added to the special-sector string index (0 at the known callers)
+SIGNATURE Galaxy_DrawMapButtonA0   void  A0:u16*:bitmap
+SIGNATURE Galaxy_Deactivate        void  D0:s16:mode  D2:u8:altPalette   # D2 read only on the D0 = 0 path (Galaxy_RestoreConsole); D0 = 1 is returned only on the map-up path
+SIGNATURE Galaxy_Event             void  D0:u16:event  D1:u16:outcome
+
+# Sound data: instruments, effect streams, samples, music
+# Sound effect numbers: PlaySoundEffect*, StopSoundEffect, SoundEffectRequest, SoundEffectTable index, shape command $0F (word >> 5)
+ENUM SoundEffect 2
+  0x01 ObjectSound1
+  0x02 ObjectSound2
+  0x03 ObjectSound3
+  0x04 ObjectSound4
+  0x05 Explosion
+  0x06 MissileExplosion
+  0x07 ExplosionLow
+  0x08 Boom
+  0x09 BoomLow
+  0x0a PulseLaser
+  0x0b BeamLaser
+  0x0c Undercarriage
+  0x0d Undercarriage2
+  0x0e WindNoise
+  0x0f StationHum
+  0x10 ModelHum
+  0x11 Scoop
+  0x12 BayStage2
+  0x13 BayStage
+  0x14 IconBeep
+  0x15 TargetSelect
+  0x16 MessageBeep
+  0x17 ModelBeep
+  0x18 Clunk
+  0x19 Ecm
+  0x1a NavalEcm
+  0x1b EnergyBomb
+  0x1c ShieldHit
+  0x1d HullHit
+  0x1e Warning
+  0x1f BigExplosion
+  0x20 Launch
+  0x21 Hyperspace
+  0x22 BayWhoosh
+  0x23 PulseLaser2
+  0x24 BeamLaser2
+  0x25 WindNoise2
+  0x26 CommsChirp
+  0x27 Camera
+# PlayMusic's argument: index into "Choose Music From" (MusicTracksEnabled), table track = value + 1
+ENUM MusicTrack 2
+  0xfffe RandomAction
+  0xffff RandomAny
+  0x00 MountainKing
+  0x01 MainTheme
+  0x02 BabaYaga
+  0x03 BareMountain
+  0x04 SecondTheme
+  0x05 Valkyries
+  0x06 BlueDanube
+  0x07 GreatGate
+  0x08 Silence
+  0x09 MainThemeIntro
+# PlayObjectSound / Sound_UpdateObjectSound D0 (H3:716 compares with 1 and 2)
+ENUM ObjectSoundType 2
+  0x01 Unused1
+  0x02 Unused2
+  0x03 Engine
+# Music_CmdSetInstrument's record; mode 0 records stop after lengthWords (8 bytes)
+STRUCT SoundInstrument 0xe  # instrument record (SoundInstruments, H3:99e2)
+  0x00 u16 mode            # 0: start/length straight to AUDxLC/LEN; else start/length on the note, loop start/length from the next tick
+  0x02 s8* start
+  0x06 u16 lengthWords
+  0x08 s8* loopStart       # SilentLoop for one-shot samples
+  0x0c u16 loopLengthWords
+# One driver channel record ($44 bytes): MusicChannels (IDs 1-4), EffectChannels (IDs 8,7,5,6)
+STRUCT SoundChannel 0x44  # Music_UpdateChannel's A0
+  0x00 u16 id              # 1-4 music Aud0-Aud3; effect records 8 Aud0, 7 Aud1, 5 Aud2, 6 Aud3 (Music_CmdEndEffect)
+  0x02 u16 ticksLeft       # of the current note or rest
+  0x04 u16 instrumentMode  # 0 direct, else the instrument mode; 3 = loop part still to be written next tick
+  0x06 u16 period
+  0x08 u16 slideDir        # 0 off, 1 period up, else down (Music_CmdSlide)
+  0x0a u16 slideStep
+  0x0c u16 slideTarget
+  0x0e u16 slideDelay
+  0x10 u16 vibratoPhase    # 0 off, 1-4
+  0x12 u16* envelopeCursor
+  0x16 u16* stream
+  0x1a u32* patternCursor
+  0x1e u32* patternList
+  0x22 u16* envelopeStart
+  0x26 s8* sampleStart
+  0x2a u16 sampleLengthWords
+  0x2c s8* loopStart
+  0x30 u16 loopLengthWords
+  0x32 u16 vibratoCounter
+  0x34 u16 vibratoReload
+  0x36 u16 vibratoAddStep  # added to the period in phases 3-4
+  0x38 u16 vibratoSubStep  # subtracted in phases 1-2
+  0x3a u16 vibratoDelay
+  0x3c u16 vibratoDelayReload
+  0x3e u32 envelopeHeader  # the envelope block's first long; never read
+  0x42 u16 marker          # Music_CmdSetMarker; never read
+DATA MusicChannels    SoundChannel[4]
+DATA EffectChannels   SoundChannel[4]
+DATA Instr_ToneWave   SoundInstrument
+DATA Instr_Warble     SoundInstrument
+DATA Instr_EngineLoop SoundInstrument
+DATA Instr_Hum        SoundInstrument
+DATA Instr_Clunk      SoundInstrument
+DATA Instr_Click      SoundInstrument
+DATA Instr_ScoopHum   SoundInstrument
+DATA Instr_Beep       SoundInstrument
+DATA Instr_PulseLaser SoundInstrument
+DATA Instr_BeamLaser  SoundInstrument
+DATA Instr_ObjectSound2 SoundInstrument
+DATA Instr_Boom       SoundInstrument
+DATA Instr_Wind       SoundInstrument
+DATA Instr_ObjectSound1 SoundInstrument
+DATA Instr_Explosion  SoundInstrument
+DATA Instr_Whoosh     SoundInstrument
+DATA Instr_Hyperspace SoundInstrument
+DATA Instr_Silence    SoundInstrument
+DATA MusicInstr1      SoundInstrument
+DATA MusicInstr2      SoundInstrument
+DATA MusicInstr3      SoundInstrument
+DATA MusicInstr4      SoundInstrument
+DATA MusicInstr5      SoundInstrument
+DATA MusicInstr6      SoundInstrument
+DATA MusicInstr7      SoundInstrument
+DATA MusicInstr8      SoundInstrument
+DATA MusicInstr9      SoundInstrument
+DATA MusicInstr10     SoundInstrument
+DATA MusicInstr11     SoundInstrument
+DATA MusicInstr12     SoundInstrument
+DATA MusicInstr13     SoundInstrument
+# Signatures that should use the enums (replace the existing lines)
+
+# Answers to the open questions
+STRUCT Mission 0x2a  # military or assassination mission (Missions, at most 6; written by Mod6C at H10:1B78 and H10:20A0)
+  0x00 u8  kind            # low nibble type: 0 assassination for a civilian client, 1 Imperial Navy kill, 2 Federal kill, 3 Imperial photograph, 4 Federal photograph, 5 Imperial bomb, 6 Federal bomb. High nibble: the target's title (string $999D+n for 0, $99A5+n for 1-2) or the installation (string $994F+n, MissionInstallationModels[n])
+  0x01 u8  result          # 0 pending; $FF done (photograph in range, installation destroyed); kills: the target ship's +$EE when the player destroyed it, $80 = target aboard (success), $40 = launched early without the target (failure)
+  0x02 u32 targetSystem    # where the target is; arrival there spawns it (Contract_Event event 2)
+  0x06 u32 whenOrSite      # kills: departure time, fraction of the day (GameTimeLo format), also the seed of the target's name and registration and its ship's +$76; installations: site on the body (two angles for SurfaceMatrixFromAngles) and the installation's +$76
+  0x0a u32 day             # kills: departure day (GameTimeHi; with +6 a GameTime pair, low long first); installations: deadline day, until 23:59:59
+  0x0e u16 targetModel     # kills: the target's ship model; installations: high byte = the installation's object slot (0 until spawned), low byte = closest photograph's distance class (object +$5F, $FF none)
+  0x10 u16 payment         # credits: Cash += payment x 10; for an assassination half paid in advance, the half still owed
+  0x12 char[20] placeName  # kills: the starport the target leaves from; installations: the body it stands on (Contract_MatchTargetName compares object +$F6)
+  0x26 u32 originSystem    # where it was accepted; it is settled there (Contract_ResolveMissions)
+DATA Missions      Mission[6]

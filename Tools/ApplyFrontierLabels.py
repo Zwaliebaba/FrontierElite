@@ -53,6 +53,9 @@ POINTER_SWITCHES = ((0x0130152E, 0x01301530, 16),)  # Music_UpdateChannel comman
 # FrontierLabels.txt) run with A5 and A6 set by the nodes before them, never the jump table and Globals.
 DRAW_LIST_HANDLERS = (0x0152152E, 0x01521C27)
 # Plain word arrays that linear disassembly turned into junk: (address, words).
+# Data tables that an old disassembly ran into: (address, bytes). Instructions there that no function owns are
+# junk and are cleared (AxisPermutations behind SubModelSetAxes/ShapeOp_1C, SpecialSectors).
+NOT_CODE = ((0x01525352, 0x66), (0x01C02494, 0xBC))
 DATA_WORDS = ((0x015216F4, 9), (0x015217E4, 0x150), (0x01B00D86, 0x20))  # GlowRadii, GlowSpanShapes, ContractReactions
 # Routines that take a callback in A3 (A5 offsets): the code a 'lea' hands them is a function.
 CALLBACK_TAKERS = (0x276, 0x27C)  # ForEachObject, ForEachOnScreenObject
@@ -105,7 +108,8 @@ BASIC = {"u8": ByteDataType.dataType, "s8": SignedByteDataType.dataType, "u16": 
          "u64": QWordDataType.dataType, "s64": LongLongDataType.dataType, "char": CharDataType.dataType,
          "void": VoidDataType.dataType}
 manager = program.getDataTypeManager()
-structs, signatures, dataItems = [], [], []
+structs, signatures, dataItems, enums = [], [], [], []
+current = None
 for lineNumber, line in enumerate(open(os.path.join(TOOLS, "FrontierTypes.txt"), encoding="utf-8"), 1):
     comment = line.split("#", 1)[1].strip() if "#" in line else None
     words = line.split("#", 1)[0].split()
@@ -113,12 +117,18 @@ for lineNumber, line in enumerate(open(os.path.join(TOOLS, "FrontierTypes.txt"),
         continue
     if words[0] == "STRUCT":
         structs.append((words[1], int(words[2], 16), comment, []))
+        current = structs[-1]
+    elif words[0] == "ENUM":
+        enums.append((words[1], int(words[2], 16), comment, []))
+        current = enums[-1]
     elif words[0] == "SIGNATURE":
         signatures.append((words[1], words[2], words[3:], lineNumber))
     elif words[0] == "DATA":
         dataItems.append((words[1], words[2], lineNumber))
+    elif current in enums:  # a value: <value hex> <name>
+        current[3].append((int(words[0], 16), words[1], comment))
     else:
-        structs[-1][3].append((int(words[0], 16), words[1], words[2], comment))
+        current[3].append((int(words[0], 16), words[1], words[2], comment))
 
 
 def TypeNamed(_text):
@@ -138,6 +148,11 @@ def TypeNamed(_text):
 
 
 def Storage(_register, _dataType):
+    if "+" in _register:  # a value in several registers, most significant (lowest offset) first: D0+D1+D2
+        parts = [program.getRegister(name) for name in _register.split("+")]
+        if None in parts or sum(part.getMinimumByteSize() for part in parts) != _dataType.getLength():
+            raise ValueError("FrontierTypes.txt: %s cannot hold %s" % (_register, _dataType.getName()))
+        return VariableStorage(program, parts)
     if _dataType.getLength() not in (1, 2, 4):
         raise ValueError("FrontierTypes.txt: %s cannot hold %s" % (_register, _dataType.getName()))
     suffix = {1: "b", 2: "w", 4: ""}[_dataType.getLength()]
@@ -147,6 +162,24 @@ def Storage(_register, _dataType):
 typesChanged = signaturesSet = 0
 tx = program.startTransaction("Types and signatures")
 try:
+    from ghidra.program.model.data import EnumDataType
+    for name, size, comment, values in enums:  # before the structures, which may use them
+        built = EnumDataType(CATEGORY, name, size, manager)
+        built.setDescription(comment or "")
+        for value, valueName, valueComment in values:
+            built.add(valueName, value, valueComment or "")
+        existing = manager.getDataType(CATEGORY, name)
+
+        def EnumShape(_enum):
+            return (_enum.getLength(), _enum.getDescription() or "",
+                    sorted((n, _enum.getValue(n), _enum.getComment(n) or "") for n in _enum.getNames()))
+        if existing is None:
+            manager.addDataType(built, DataTypeConflictHandler.REPLACE_HANDLER)
+            typesChanged += 1
+        elif EnumShape(existing) != EnumShape(built):
+            existing.replaceWith(built)
+            existing.setDescription(built.getDescription())
+            typesChanged += 1
     for name, size, comment, fields in structs:  # empty first, so the records can point at each other
         if manager.getDataType(CATEGORY, name) is None:
             manager.addDataType(StructureDataType(CATEGORY, name, size), DataTypeConflictHandler.REPLACE_HANDLER)
@@ -226,6 +259,15 @@ try:
                     and symbol.getSource() != SourceType.DEFAULT:
                 symbol.delete()
                 created += 1
+    # A plain label the file renamed: the new name was added above, so drop the old one, a user-defined label at a
+    # labelled address whose name the file no longer has anywhere (generated secondaries such as A5_032A stay).
+    for address in set(a for names in where.values() for a in names):
+        for symbol in list(symbols.getSymbols(space.getAddress(address))):
+            name = symbol.getName()
+            if symbol.getSymbolType().toString() == "Label" and symbol.isGlobal() and symbol.getSource() == SourceType.USER_DEFINED \
+                    and name not in fileNames and not GENERATED.match(name) and not DEFAULT.match(name):
+                symbol.delete()
+                renamed += 1
     for block in program.getMemory().getBlocks():
         if block.getName() in ("custom_chips", "cia_a", "cia_b"):
             block.setVolatile(True)
@@ -342,6 +384,15 @@ try:
             if owner is not None:
                 CreateFunctionCmd.fixupFunctionBody(program, owner, TaskMonitor.DUMMY)
 
+    for low, count in NOT_CODE:
+        span = program.getAddressFactory().getAddressSet(space.getAddress(low), space.getAddress(low + count - 1))
+        junk = [i for i in listing.getInstructions(span, True) if functions.getFunctionContaining(i.getAddress()) is None]
+        for instruction in junk:
+            for reference in list(references.getReferencesTo(instruction.getAddress())):
+                if reference.getReferenceType().isFlow():
+                    references.delete(reference)
+            listing.clearCodeUnits(instruction.getAddress(), instruction.getMaxAddress(), False)
+            strayFunctions += 1
     for low, count in DATA_WORDS:
         DefineWords(space.getAddress(low), count)
     for base, first, entries, stride, prefix, step in JUMP_TABLES:
@@ -632,26 +683,30 @@ try:
 
     # A branch onto another function's entry is a tail call, conditional or not (PolyEdgeCase_02 bmi PolySkipEdges):
     # without the override the decompiler follows it and inlines the other function.
-    conditionalTails = 0
-    for instruction in listing.getInstructions(True):
-        flow = instruction.getFlowType()
-        if instruction.getFlowOverride() == FlowOverride.CALL_RETURN and not flow.isComputed() \
-                and re.match(r"(b[a-z]{2}|dbcc|db[a-z]{1,2})(\.[bw])?\s|(bra|jmp)(\.[bwl])?\s+0x", str(instruction)) \
-                and not str(instruction).startswith("bsr") and instruction.getFlows() \
-                and all(functions.getFunctionAt(t) is None for t in instruction.getFlows()):
-            instruction.setFlowOverride(FlowOverride.NONE)  # stale: its target is no longer a routine
-            conditionalTails += 1
-            continue
-        if not flow.isJump() or flow.isComputed() or instruction.getFlowOverride() == FlowOverride.CALL_RETURN:
-            continue
-        owner = functions.getFunctionContaining(instruction.getAddress())
-        if owner is not None and owner.isThunk():
-            continue  # a thunk's jump is what makes it a thunk
-        for target in instruction.getFlows():
-            if owner is not None and functions.getFunctionAt(target) is not None and target != owner.getEntryPoint():
-                instruction.setFlowOverride(FlowOverride.CALL_RETURN)
-                conditionalTails += 1
-                break
+    def MarkTails():
+        changed = 0
+        for instruction in listing.getInstructions(True):
+            flow = instruction.getFlowType()
+            if instruction.getFlowOverride() == FlowOverride.CALL_RETURN and not flow.isComputed() \
+                    and re.match(r"(b[a-z]{2}|dbcc|db[a-z]{1,2})(\.[bw])?\s|(bra|jmp)(\.[bwl])?\s+0x", str(instruction)) \
+                    and not str(instruction).startswith("bsr") and instruction.getFlows() \
+                    and all(functions.getFunctionAt(t) is None for t in instruction.getFlows()):
+                instruction.setFlowOverride(FlowOverride.NONE)  # stale: its target is no longer a routine
+                changed += 1
+                continue
+            if not flow.isJump() or flow.isComputed() or instruction.getFlowOverride() == FlowOverride.CALL_RETURN:
+                continue
+            owner = functions.getFunctionContaining(instruction.getAddress())
+            if owner is not None and owner.isThunk():
+                continue  # a thunk's jump is what makes it a thunk
+            for target in instruction.getFlows():
+                if owner is not None and functions.getFunctionAt(target) is not None and target != owner.getEntryPoint():
+                    instruction.setFlowOverride(FlowOverride.CALL_RETURN)
+                    changed += 1
+                    break
+        return changed
+
+    conditionalTails = MarkTails()
 
     for jump, table, entries in POINTER_SWITCHES:
         instruction = listing.getInstructionAt(space.getAddress(jump))
@@ -713,6 +768,36 @@ try:
             if block is None or not block.isExecute() or listing.getInstructionAt(target) is None:
                 references.delete(reference)
                 guesses += 1
+
+    # Code that no function owns although a branch or fall-through from inside a function reaches it: that function's
+    # body is stale (computed before a split, a removed tail or a cleared override). Recompute it, until nothing changes.
+    while True:
+        stale = set()
+        for instruction in listing.getInstructions(True):
+            at = instruction.getAddress()
+            if functions.getFunctionContaining(at) is not None:
+                continue
+            sources = [r.getFromAddress() for r in references.getReferencesTo(at)
+                       if r.getReferenceType().isFlow() and not r.getReferenceType().isCall()]
+            before = listing.getInstructionBefore(at)
+            if before is not None and before.getFallThrough() == at:
+                sources.append(before.getAddress())
+            for source in sources:
+                owner = functions.getFunctionContaining(source)
+                user = listing.getInstructionAt(source)
+                if owner is not None and user is not None and user.getFlowOverride() != FlowOverride.CALL_RETURN:
+                    stale.add(owner.getEntryPoint())
+        grownNow = 0
+        for entry in stale:
+            function = functions.getFunctionAt(entry)
+            size = function.getBody().getNumAddresses()
+            CreateFunctionCmd.fixupFunctionBody(program, function, TaskMonitor.DUMMY)
+            if functions.getFunctionAt(entry).getBody().getNumAddresses() != size:
+                grownNow += 1
+        repaired += grownNow
+        if not grownNow:
+            break
+        conditionalTails += MarkTails()  # the grown bodies may branch onto other routines' entries
 
     # Volatile globals: the writes of the interrupt handlers and everything they call, in ranges merged across small gaps.
     sizes = {"b": 1, "w": 2, "l": 4}
@@ -850,6 +935,107 @@ try:
             raise ValueError("FrontierTypes.txt:%d: no label %s" % (lineNumber, name))
         typed += PutData(space.getAddress(labelAddress[name]), TypeNamed(typeText))
 
+    # The text of a string ID at the call that prints it, as an end-of-line comment ("..." in quotes, codes shown as
+    # in FrontierNotes ## Text). The ID is the last value written to the routine's ID register before the call in
+    # the same straight run of code: move/moveq #imm, or the first word of a movem.w (d16,PC) record.
+    STRING_CALLS = {"GetString": "D0", "GetStringWrapped": "D0", "DrawStringId": "D0", "DrawStringIdMode": "D0",
+                    "DrawStringIdModeBoth": "D0", "Comms_ShowText": "D0", "Comms_AddMenuItem": "D0",
+                    "Status_PostMessage": "D0", "Cockpit_ShowMessage": "D0", "Status_DrawTitle": "D0",
+                    "Status_DrawText": "D0", "Options_DrawText": "D0", "Starport_TellPlayer": "D1"}
+    # Module n = (ID >> 9) & $3F has its strings in ModXX_StringTable, XX = $0C + 8n; entry = ID - base (Mod1C: -1).
+    STRING_TABLES = {}
+    for name, address in labelAddress.items():
+        tableName = re.match(r"^Mod([0-9A-F]{2})_StringTable$", name)
+        if tableName and tableName.group(1) != "54":
+            module = (int(tableName.group(1), 16) - 0x0C) // 8
+            STRING_TABLES[module] = (address, 0x8000 + module * 0x200 + (1 if module == 2 else 0))
+
+    def StringText(_id):
+        if 0x4000 <= _id < 0x8000:
+            table, entry = labelAddress["DefaultStrings4000"], _id - 0x4000
+        elif _id >= 0x8000 and ((_id >> 9) & 0x3F) in STRING_TABLES:
+            table, base = STRING_TABLES[(_id >> 9) & 0x3F]
+            entry = _id - base
+        else:
+            return None
+        if entry < 0 or entry >= (memory.getShort(space.getAddress(table)) // 2):
+            return None
+        at = table + memory.getShort(space.getAddress(table + 2 * entry))
+        out = []
+        while len(out) < 200:
+            byte = memory.getByte(space.getAddress(at)) & 0xFF
+            at += 1
+            if byte == 0:
+                break
+            follow = [memory.getByte(space.getAddress(at + k)) & 0xFF for k in range(2)]
+            if byte == 0xFF:
+                out.append("{%02X%02X}" % (follow[0], follow[1]))
+                at += 2
+            elif byte == 0xFE:
+                out.append("<at %d,%d>" % (follow[0] * 2, follow[1]))
+                at += 2
+            elif byte in (0xFD, 0x01):
+                out.append("<col %d>" % (follow[0] * 2) if byte == 0xFD else "<c%d>" % follow[0])
+                at += 1
+            elif byte == 0x0D:
+                out.append("\\n")
+            elif 0x20 <= byte < 0x7B:
+                out.append(chr(byte))
+            else:
+                out.append("<x%02X>" % byte)
+        return "".join(out)
+
+    def LoadedWord(_instruction, _register):
+        text = str(_instruction)
+        immediate = re.match(r"(?:move\.[wl]|moveq) #(-?0x[0-9a-f]+|-?\d+),%s[wb]?$" % _register, text)
+        if immediate:
+            return int(immediate.group(1), 0) & 0xFFFF
+        record = re.match(r"movem\.w \((-?0x[0-9a-f]+),PC\),\{([^}]*)\}$", text)
+        if record:
+            loaded = sorted(record.group(2).split(), key=lambda r: (r[0] != "D", r))
+            if _register in loaded:
+                at = _instruction.getAddress().getOffset() + 4 + int(record.group(1), 16)
+                return memory.getShort(space.getAddress(at + 2 * loaded.index(_register))) & 0xFFFF
+        return None
+
+    def Writes(_instruction, _register):
+        text = str(_instruction)
+        target = text.rsplit(",", 1)[-1] if "," in text else text.split()[-1]  # clr/swap/ext/neg: the only operand
+        return re.match(r"^%s[wb]?$" % _register, target.strip()) is not None or \
+            (text.startswith("movem") and "(SP)+" in text and _register in text) or \
+            (text.startswith("movem") and ",PC)" in text and _register in text) or text.startswith("exg")
+
+    stringNotes = 0
+    for instruction in listing.getInstructions(True):
+        if not instruction.getFlowType().isCall() or not str(instruction).startswith(("jsr", "bsr")):
+            continue
+        callees = [functions.getFunctionAt(r.getToAddress()) for r in instruction.getReferencesFrom()
+                   if r.getReferenceType().isCall()]
+        callee = next((c for c in callees if c is not None and c.getName() in STRING_CALLS), None)
+        if callee is None:
+            continue
+        register, value, back = STRING_CALLS[callee.getName()], None, instruction.getPrevious()
+        for _ in range(12):
+            if back is None or back.getFlowType().isCall() or back.getFlowType().isJump() \
+                    or back.getFlowType().isTerminal():
+                break
+            if Writes(back, register):
+                value = LoadedWord(back, register)
+                break
+            if any(r.getReferenceType().isFlow() for r in references.getReferencesTo(back.getAddress())):
+                break  # a branch target: the value may come from elsewhere
+            back = back.getPrevious()
+        text = StringText(value) if value is not None else None
+        if text is None:
+            continue
+        note = '"%s"' % (text if len(text) <= 120 else text[:117] + "...")
+        current = listing.getComment(CodeUnit.EOL_COMMENT, instruction.getAddress())
+        if current is None or current.startswith('"'):
+            if current != note:
+                listing.setComment(instruction.getAddress(), CodeUnit.EOL_COMMENT, note)
+                stringNotes += 1
+    comments += stringNotes
+
     # Plate comments from FrontierPlates.txt: '@ <hunk:offset> <name>' starts a block that runs to the next '@'.
     plates = 0
     blocks = []
@@ -941,6 +1127,33 @@ try:
             noReturn.add(owner.getEntryPoint())
             if not owner.hasNoReturn():
                 owner.setNoReturn(True)
+    # Ghidra's Non-Returning Functions analysis sometimes guesses wrong (Cockpit_SelectView on one fresh import). Any
+    # other routine flagged no-return that holds a return instruction does return: clear the flag, make its calls
+    # plain calls again, and disassemble what follows them.
+    from ghidra.program.model.listing import FlowOverride
+    for function in list(functions.getFunctions(True)):
+        entry = function.getEntryPoint()
+        if not function.hasNoReturn() or entry in noReturn:
+            continue
+        if function.isThunk() and function.getThunkedFunction(True).getEntryPoint() in noReturn:
+            continue
+        if not any(re.match(r"(rts|rte|rtr|rtd)\b", str(i)) and i.getFlowOverride() == FlowOverride.NONE
+                   for i in listing.getInstructions(function.getBody(), True)):
+            continue
+        function.setNoReturn(False)
+        repaired += 1
+        for reference in list(flowRefs.getReferencesTo(entry)):
+            user = listing.getInstructionAt(reference.getFromAddress())
+            if user is None or not reference.getReferenceType().isCall() or not re.match(r"(jsr|bsr)", str(user)) \
+                    or user.getFlowOverride() != FlowOverride.CALL_RETURN:
+                continue
+            user.setFlowOverride(FlowOverride.NONE)
+            after = user.getFallThrough()
+            if after is not None and listing.getInstructionAt(after) is None:
+                disassemble(after)
+            owner = functions.getFunctionContaining(user.getAddress())
+            if owner is not None:
+                CreateFunctionCmd.fixupFunctionBody(program, owner, TaskMonitor.DUMMY)
 finally:
     program.endTransaction(tx, True)
 
