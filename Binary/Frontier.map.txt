@@ -14,4 +14,4 @@ Hunk  Kind  Memory  Address     End         Size     Relocs
   12  code  any     0x01C00000  0x01C0CD74    52596       0
 
 Address of hunk N offset X = 0x01000000 + (N << 20) + X
-Entry 0x01000000, 1004 symbols
+Entry 0x01000000, 1252 symbols

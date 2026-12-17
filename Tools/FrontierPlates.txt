@@ -1,0 +1,214 @@
+# Plate comments for the Ghidra project, applied by ApplyFrontierLabels.py.
+# A block starts with '@ <hunk:offset> <name>' (the name is only a reminder) and runs to the next '@' line.
+# Lines before the first block are file comments.
+
+@ H4:120 ModuleTable
+ModuleTable: 18 entries of {header pointer, copy of the header long}, 8 bytes each (Globals+$0C+8n).
+Header bytes: 0 hotkey, 1 event mask (bit 0 = per-second tick, bit 2 = object-removed calls), 2 call slot 3 each frame, 3 call slot 4 each frame.
+Bytes 2-3 of the copy are switched at runtime by the screens themselves.
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H4:3992 ObjectAreaPtr
+ObjectAreaPtr: 115 slot flag bytes, then object records (offsets in ObjectOffsetTable).
+Record: +$2C..+$43 position (3 x 64-bit: low longs $2C/$30/$34, high $38/$3C/$40), +$44 parent slot,
++$5A model (entry x 2), +$5D own slot, +$5E controller module, +$60/$61 update interval/countdown,
++$6E/$70 screen x/y, +$72.. state words read by shape commands, +$7E/$82 time stamp, +$8A velocity,
++$9E flags, +$A6 drive class, +$A7 gun mounts, +$B4/$B6 shields, +$B8 hull, +$EA free capacity,
++$EC legal status (-5 wanted), +$EE bounty, +$F2 drive fuel.
+
+@ H5:2bb8c Main
+Main
+1. Init: screens, TakeOverSystem, InitModuleTable, music 9.
+2. Intro loop: Mod4C slot 7 (timeline) and slot 4 (credits) each frame; ends on keys 1-5 or GameTimeLo > $9C2333.
+3. Game loop until quit: GameTime += ticks; event $15 at NextEventTime; on a new day event $0F, every 7th day also $10;
+   then per-frame update, draw and SwapScreenBuffers.
+4. RestoreSystem and return to AmigaOS.
+
+@ H6:0 SetActiveModule
+SetActiveModule(D0 = module offset 8n)
+Makes that module the current screen and calls slot 8 (+$24, screen notification) of the previous one.
+Used with $10 Mod1C, $18 Mod24, $28 Mod34, $50 Mod5C, $60 Mod6C, $70 Mod7C.
+
+@ H6:5a2 BroadcastModuleEvent
+BroadcastModuleEvent(D0 = event)
+Calls slot 2 (+$0C) of every module whose event mask (ModuleTable entry +4) has the bit:
+$0F -> bit 3 (new day, Main), $10 -> bit 4 (every 7th day, Main), $17 -> bit 5 (mass/fuel changed: mining,
+DamageObject), $12 -> bit 6 (the same, on leaving the starport), other -> bit 1 (3 restart, 5 player docked,
+$11 cargo jettisoned, $16 mass/fuel changed, $15 at NextEventTime).
+
+@ H7:2c Mod0C_Header
+Module 0 (ModuleTable+$00, Globals+$0C)
+System descriptions (economy, government, notable features)
+string IDs $8000-$81FF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:4dfe Mod14_Header
+Module 1 (ModuleTable+$08, Globals+$14)
+per-object flight update (slot 5 = position/orbit step, slot 6 = timers)
+string IDs $8200-$83FF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:4f8c Mod34_Header
+Module 5 (ModuleTable+$28, Globals+$34)
+Navigation: time point, autopilot target and starport selection
+string IDs $8A00-$8BFF
+Header: hotkey $F2, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:5d90 Mod3C_Header
+Module 6 (ModuleTable+$30, Globals+$3C)
+per-system attributes (special-systems table at H7:5ff6, else bands by distance from a centre)
+string IDs $8C00-$8DFF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:9cea Mod74_Header
+Module 13 (ModuleTable+$68, Globals+$74)
+portrait: a face from bitmap parts chosen by the seed in D0/D1; called from Mod6C slot 3
+string IDs $9A00-$9BFF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:18fa8 Mod44_Header
+Module 7 (ModuleTable+$38, Globals+$44)
+Commodities: the 31 trade goods
+string IDs $8E00-$8FFF
+Header: hotkey $00, event mask $0A (bits 1,3), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H7:1a2ae Mod54_Header
+Module 9 (ModuleTable+$48, Globals+$54)
+Generated text, next to the first-name table at H7:1A458 (likely person names)
+string IDs $9200-$93FF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H8:0 Mod24_Header
+Module 3 (ModuleTable+$18, Globals+$24)
+Cockpit and flight display: views, speed, hull and shields, target, warnings; respawns from an escape capsule
+string IDs $8600-$87FF
+Header: hotkey $F1, event mask $67 (bits 0,1,2,5,6), per-frame update yes, draw yes
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H8:43b8 Mod4C_Header
+Module 8 (ModuleTable+$40, Globals+$4C)
+intro sequence (slot 7 = timeline on GameTimeLo, slot 4 = credits)
+string IDs $9000-$91FF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H9:0 Mod2C_Header
+Module 4 (ModuleTable+$20, Globals+$2C)
+3D view and console panel (slot 7 = panel owner, slot 3 = draw 3D view)
+string IDs $8800-$89FF
+Header: hotkey $00, event mask $0B (bits 0,1,3), per-frame update yes, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H9:3138 Mod5C_Header
+Module 10 (ModuleTable+$50, Globals+$5C)
+Options and disk: detail, sound, colours, commander load/save/delete, credits; uses dos/nonvolatile
+string IDs $9400-$95FF
+Header: hotkey $FE, event mask $00 (bits -), per-frame update yes, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H9:3654 Options_Run
+Preferences / file screen. GetKey codes from Options_Hotspots:
+$81-$84 shape detail, $85 space dust, $86 stars, $87 lock view, $88 rev L-R, $89 rev U-D, $A9 Elite controls,
+$9A tunnels, $9B tunnels for ships, $9C filename extensions, $8A sfx, $8D engine, $A8 station, $A4 wind, $8E icon beeps,
+$8B music, $A5 after hyperspace, $A6 docking, $A7 battles, $8C continuous, $91-$98 music tracks,
+$F7 load, $F8 save, $F9 delete, $FA exit.
+
+@ H9:5c68 Mod64_Header
+Module 11 (ModuleTable+$58, Globals+$64)
+NPC traffic spawning (slot 0 on D0=3 entering a system, slot 7 spawn by kind D7)
+string IDs $9600-$97FF
+Header: hotkey $00, event mask $16 (bits 1,2,4), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H10:0 Mod6C_Header
+Module 12 (ModuleTable+$60, Globals+$6C)
+Comms and starport: clearance requests, messages, station services, equipment
+string IDs $9800-$99FF
+Header: hotkey $F4, event mask $0A (bits 1,3), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H11:0 Mod7C_Header
+Module 14 (ModuleTable+$70, Globals+$7C)
+Status screens: game over, equipment, cargo, passengers, profile, crew, ratings
+string IDs $9C00-$9DFF
+Header: hotkey $F3, event mask $3A (bits 1,3,4,5), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H11:2938 Mod84_Header
+Module 15 (ModuleTable+$78, Globals+$84)
+Law: crimes and fines
+string IDs $9E00-$9FFF
+Header: hotkey $00, event mask $02 (bits 1), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H11:3394 Mod8C_Header
+Module 16 (ModuleTable+$80, Globals+$8C)
+hyperspace: slot 7 service D0=-1 jump/arrive, 0 shift system history, 1 fuel check, 2 burn fuel
+string IDs $A000-$A1FF
+Header: hotkey $68, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H11:38dc Mod94_Header
+Module 17 (ModuleTable+$88, Globals+$94)
+Mining and prospecting
+string IDs $A200-$A3FF
+Header: hotkey $00, event mask $00 (bits -), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H12:0 Mod1C_Header
+Module 2 (ModuleTable+$10, Globals+$1C)
+galaxy: sector generation, star systems and galactic map (slot 7 = system at coordinates)
+string IDs $8400-$85FF
+Header: hotkey $F2, event mask $02 (bits 1), per-frame update no, draw no
+Slots: 0 init, 1 activate, 2 event, 3 update, 4 draw, 5 object update, 7 service (D0 = command), 8 screen, 9 string, 10 tick, 11 object removed.
+
+@ H5:2b3a6 Unref_H5_2B3A6
+Unref_H5_2B3A6: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H5:2bf12 Unref_H5_2BF12
+Unref_H5_2BF12: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H5:2c0a8 Unref_H5_2C0A8
+Unref_H5_2C0A8: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H7:c68 Mod0C_Unref_H7_C68
+Mod0C_Unref_H7_C68: no reference to it was found (no call, no slot in Mod0C's branch table, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H7:e58 Mod0C_Unref_H7_E58
+Mod0C_Unref_H7_E58: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H3:6fe Unref_H3_6FE
+Unref_H3_6FE: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H5:1ee8c Unref_H5_1EE8C
+Unref_H5_1EE8C: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H5:2aa4a Unref_H5_2AA4A
+Unref_H5_2AA4A: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H7:e9e Mod0C_Unref_H7_E9E
+Mod0C_Unref_H7_E9E: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H7:ecc Mod0C_Unref_H7_ECC
+Mod0C_Unref_H7_ECC: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
+
+@ H7:eee Mod0C_Unref_H7_EEE
+Mod0C_Unref_H7_EEE: no reference to it was found (no call, no jump-table entry, no pointer in the image).
+Either dead code or reached by a computed jump not yet resolved.
